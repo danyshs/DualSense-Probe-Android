@@ -48,6 +48,12 @@ object AppLimits {
     // a guess: about 600 dp is left for the card after the bars, in rows of about 48 dp; confirm
     // with a phone screenshot
     const val GUIDED_MAIN_ROWS_MAX = 12
+
+    // the same row budget for the three screen main areas (one row about 48 dp); like the guided
+    // one they are guesses until a phone screenshot confirms the fits
+    const val LIVE_MAIN_ROWS_MAX = 14
+    const val OUTPUTS_MAIN_ROWS_MAX = 16
+    const val DEBUG_MAIN_ROWS_MAX = 8
     const val CHEVRON_FADE_MS = 300
     const val SCREEN_STACK_DEPTH_MAX = 8
     const val LOG_PREVIEW_CHARS_MAX = 8_000
@@ -65,7 +71,6 @@ object AppLimits {
     const val TONE_HEADPHONES_AMPLITUDE_RATIO = 0.1f
     const val TRACE_COPY_CHARS_MAX = 2_000
     const val NOTICE_SHOW_MS = 2_500L // long enough to read one line
-    const val TRACE_LIST_HEIGHT_DP = 360
 
     // a guess: 10 rows a second per axis stays readable
     const val ROUTE_TRACE_AXIS_INTERVAL_MS_MIN = 100L

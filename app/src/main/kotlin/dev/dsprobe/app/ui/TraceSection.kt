@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -103,9 +102,12 @@ private fun TraceRowView(row: TraceRow, onCopy: (String) -> Unit) {
     }
 }
 
-/** Checklist, Pause / Clear / Save, and the trace list: two lines per row, wrapping, never cut. */
+/**
+ * Checklist, Pause / Clear / Save, and the trace list: two lines per row, wrapping, never cut.
+ * [modifier] must bound the height — the Debug screen hands it the space left on the screen.
+ */
 @Composable
-fun TraceSection(hub: DebugHub, traceVersion: LongState) {
+fun TraceSection(hub: DebugHub, traceVersion: LongState, modifier: Modifier) {
     var checked by remember { mutableStateOf(hub.checkedGroups) }
     var paused by remember { mutableStateOf(false) }
     var frozen by remember { mutableStateOf<List<TraceRow>>(emptyList()) }
@@ -114,7 +116,7 @@ fun TraceSection(hub: DebugHub, traceVersion: LongState) {
     // the list is copied only when it changed; a paused list is the copy taken at the tap
     val live = remember(traceVersion.longValue) { hub.trace.rows }
     val shown = filterByGroups(if (paused) frozen else live, checked)
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         TraceChecklist(checked) {
             checked = it
             hub.checkedGroups = it
@@ -155,7 +157,7 @@ fun TraceSection(hub: DebugHub, traceVersion: LongState) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        LazyColumn(Modifier.fillMaxWidth().height(AppLimits.TRACE_LIST_HEIGHT_DP.dp)) {
+        LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
             items(shown) { row ->
                 TraceRowView(row) { text ->
                     context.getSystemService(

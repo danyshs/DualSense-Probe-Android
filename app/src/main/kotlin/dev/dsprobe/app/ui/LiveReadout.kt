@@ -3,36 +3,47 @@ package dev.dsprobe.app.ui
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextMeasurer
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.dsprobe.app.R
 import dev.dsprobe.app.debug.Axis
 import dev.dsprobe.app.debug.BarOrientation
+import dev.dsprobe.app.debug.ButtonState
 import dev.dsprobe.app.debug.EndpointCard
+import dev.dsprobe.app.debug.PILL_FONT_SP_TABLE
 import dev.dsprobe.app.debug.Readout
 import dev.dsprobe.app.debug.ReadoutKind
 import dev.dsprobe.app.debug.axisText
 import dev.dsprobe.app.debug.barOrientation
+import dev.dsprobe.app.debug.pillPlace
+import dev.dsprobe.app.debug.pillRows
 import dev.dsprobe.app.debug.readoutKindOf
 import dev.dsprobe.app.debug.triggerText
 import dev.dsprobe.app.live.Frame
@@ -52,6 +63,7 @@ private const val BAR_LENGTH_DP = 120
 private const val BAR_WIDTH_DP = 32
 private const val CENTRE_LINE_PX = 2f
 private const val PILL_HEIGHT_DP = 48
+private const val PILL_SIDE_PAD_DP = 4
 private const val CENTRE_RATIO = 0.5f
 private const val TOUCH_CENTRE = 0.5f // a touch is 0..1 across the pad; a bar runs -1..1
 
@@ -234,7 +246,12 @@ private fun TriggerReadout(r: Readout.Trigger, route: Route) {
 }
 
 @Composable
-private fun HeldPill(label: String?, isDown: Boolean, modifier: Modifier = Modifier) {
+private fun HeldPill(
+    label: String?,
+    isDown: Boolean,
+    style: TextStyle,
+    modifier: Modifier = Modifier,
+) {
     val scheme = MaterialTheme.colorScheme
     val state = stringResource(if (isDown) R.string.readout_pressed else R.string.readout_released)
     Surface(
@@ -243,10 +260,14 @@ private fun HeldPill(label: String?, isDown: Boolean, modifier: Modifier = Modif
         contentColor = if (isDown) scheme.onPrimary else scheme.onSurfaceVariant,
         shape = RoundedCornerShape(PILL_HEIGHT_DP.dp),
     ) {
-        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        // the side padding exists so a fitting label still has room for the pill's corner radius
+        Box(
+            Modifier.fillMaxWidth().padding(horizontal = PILL_SIDE_PAD_DP.dp),
+            contentAlignment = Alignment.Center,
+        ) {
             Text(
                 if (label == null) state else stringResource(R.string.readout_button, label, state),
-                style = MaterialTheme.typography.titleLarge,
+                style = style,
                 textAlign = TextAlign.Center,
                 maxLines = 1,
                 softWrap = false,
@@ -259,16 +280,95 @@ private fun HeldPill(label: String?, isDown: Boolean, modifier: Modifier = Modif
 private fun ButtonsReadout(r: Readout.Buttons, compact: Boolean) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         val full = Modifier.fillMaxWidth()
-        if (r.items.isEmpty()) HeldPill(null, false, full)
+        if (r.items.isEmpty()) HeldPill(null, false, MaterialTheme.typography.titleLarge, full)
         if (!compact) {
-            for (item in r.items) HeldPill(item.label, item.isDown, full)
+            for (item in r.items) {
+                HeldPill(item.label, item.isDown, MaterialTheme.typography.titleLarge, full)
+            }
             return
         }
-        // two pills a row, so a group of six still fits three rows
-        for (pair in r.items.chunked(2)) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                for (item in pair) HeldPill(item.label, item.isDown, Modifier.weight(1f))
-                if (pair.size == 1) Box(Modifier.weight(1f))
+        CompactPills(r.items)
+    }
+}
+
+private fun pillStyleTable(base: TextStyle): List<TextStyle> =
+    PILL_FONT_SP_TABLE.map { base.copy(fontSize = it.sp) }
+
+/** The pill styles of the table, from the theme's titleLarge so the family and weight stay. */
+@Composable
+private fun pillStyles(): List<TextStyle> {
+    val base = MaterialTheme.typography.titleLarge
+    return remember(base) { pillStyleTable(base) }
+}
+
+/** The pill's text width at every style of the table, for the longer of its two state words. */
+@Composable
+private fun pillWidthsPx(
+    label: String?,
+    measurer: TextMeasurer,
+    styles: List<TextStyle>,
+): FloatArray {
+    val stateWords = listOf(
+        stringResource(R.string.readout_released),
+        stringResource(R.string.readout_pressed),
+    )
+    val texts = if (label == null) {
+        stateWords
+    } else {
+        stateWords.map { stringResource(R.string.readout_button, label, it) }
+    }
+    val remembered = remember(label, styles) { texts }
+    return styles
+        .map { style -> remembered.maxOf { measurer.measure(it, style).size.width.toFloat() } }
+        .toFloatArray()
+}
+
+/**
+ * Compact pills paired by measured text width, never by a fixed chunk: a label that fits half the
+ * row shares it, a wider one steps its style down, and one that fits nowhere half-wide takes the
+ * full row alone. Never clipped, never ellipsized, never a wrapped word.
+ */
+@Composable
+private fun CompactPills(items: List<ButtonState>) {
+    val measurer = rememberTextMeasurer()
+    val styles = pillStyles()
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val halfPx: Float
+        val fullPx: Float
+        with(LocalDensity.current) {
+            val sidePadPx = (2 * PILL_SIDE_PAD_DP).dp.toPx()
+            val gapPx = 8.dp.toPx()
+            val rowPx = maxWidth.toPx()
+            halfPx = (rowPx - gapPx) / 2f - sidePadPx
+            fullPx = rowPx - sidePadPx
+        }
+        val places = items.map { item ->
+            pillPlace(pillWidthsPx(item.label, measurer, styles), halfPx, fullPx)
+        }
+        val rows = remember(places, items) { pillRows(places.map { it.fullRow }) }
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            for (row in rows) {
+                val full = Modifier.fillMaxWidth()
+                if (row.size == 1) {
+                    val place = places[row[0]]
+                    HeldPill(
+                        items[row[0]].label,
+                        items[row[0]].isDown,
+                        styles[place.styleIndex],
+                        full,
+                    )
+                } else {
+                    Row(full, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        for (i in row) {
+                            HeldPill(
+                                items[i].label,
+                                items[i].isDown,
+                                styles[places[i].styleIndex],
+                                Modifier.weight(1f),
+                            )
+                        }
+                    }
+                }
             }
         }
     }

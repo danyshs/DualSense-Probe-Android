@@ -105,8 +105,6 @@
     <string name="debug_none">None</string>
     <string name="debug_trace_title">Trace, newest first. Tap a row to copy it.</string>
     <string name="debug_auto_title">Automatic checks</string>
-    <string name="debug_crash_show">Show last crash record</string>
-    <string name="debug_crash_hide">Hide last crash record</string>
     <string name="group_touchpad">Touchpad</string>
     <string name="group_buttons">Buttons</string>
     <string name="group_dpad">D-pad</string>
@@ -221,11 +219,9 @@
 
     <string name="nav_back">Back</string>
     <string name="debug_run">Run automatic checks</string>
-    <string name="live_outputs_body">Lightbar, rumble, player LEDs, mute LED and trigger resistance.</string>
+    <string name="os_reports_button">What the OS reports</string>
     <string name="live_guided_title">Guided test</string>
-    <string name="live_guided_body">One card per input, output and Android API, with a Try it for every output.</string>
     <string name="live_debug_title">Debug Mode</string>
-    <string name="live_debug_body">Live trace, outputs to try, automatic checks.</string>
     <string name="debug_open_guided">Guided test</string>
     <string name="debug_open_log">Log</string>
     <string name="log_title">Log</string>
