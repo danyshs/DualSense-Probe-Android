@@ -19,14 +19,16 @@ import androidx.compose.ui.unit.dp
 import dev.dsprobe.app.R
 import dev.dsprobe.app.audio.AndroidMic
 import dev.dsprobe.app.audio.AndroidTone
+import dev.dsprobe.app.audio.DirectAudioState
 import dev.dsprobe.app.audio.MicFailure
 import dev.dsprobe.app.audio.MicState
 import dev.dsprobe.app.audio.ToneState
-import dev.dsprobe.app.debug.AUDIO_STEP_REASON
+import dev.dsprobe.app.debug.ANDROID_NO_HAPTICS
 import dev.dsprobe.app.debug.EndpointCard
 import dev.dsprobe.app.debug.TryChoice
 import dev.dsprobe.app.debug.TryIt
 import dev.dsprobe.app.debug.TryKind
+import dev.dsprobe.app.debug.directAudioKindOf
 import dev.dsprobe.app.debug.featureOf
 import dev.dsprobe.app.debug.fireChoice
 import dev.dsprobe.app.output.OutputController
@@ -205,14 +207,77 @@ private fun ToneStatus(state: ToneState) {
     ReasonLine(stringResource(res))
 }
 
+// Direct USB: each test claims its own streaming interface on the audio worker, so the button
+// just starts it and the state line tells the story the worker publishes
+@Composable
+private fun DirectUsbAudioTry(kind: TryKind, env: TryEnv, onTried: () -> Unit) {
+    val audioKind = directAudioKindOf(kind)
+    val audio = env.directAudio
+    if (audioKind == null || audio == null) {
+        ReasonLine(stringResource(R.string.tour_no_route))
+        return
+    }
+    TryItButton(true) { audio.start(audioKind) }
+    DirectAudioStatus(audio.state)
+    LaunchedEffect(audio.state) { if (audio.state is DirectAudioState.Running) onTried() }
+}
+
+/** The state line of a Direct USB audio test: streaming, live level, or the packet counts. */
+@Composable
+private fun DirectAudioStatus(state: DirectAudioState) {
+    val meter = stringResource(R.string.mic_level_cd)
+    when (state) {
+        DirectAudioState.Idle -> Unit
+
+        is DirectAudioState.Running -> if (state.level != null) {
+            val seconds = ((state.msLeft + MS_PER_SECOND - 1) / MS_PER_SECOND).toInt()
+            ReasonLine(stringResource(R.string.mic_recording, seconds))
+            LinearProgressIndicator(
+                { state.level },
+                Modifier.fillMaxWidth().semantics {
+                    contentDescription = meter
+                },
+            )
+        } else {
+            ReasonLine(stringResource(R.string.usb_audio_streaming))
+        }
+
+        is DirectAudioState.Done -> ReasonLine(
+            if (state.peak != null) {
+                stringResource(
+                    R.string.usb_mic_done,
+                    state.packetsOk,
+                    state.packetsWithErrors,
+                    (state.peak * PERCENT_MAX).roundToInt(),
+                )
+            } else {
+                stringResource(
+                    R.string.usb_tone_done,
+                    state.packetsOk,
+                    state.packetsWithErrors,
+                )
+            },
+        )
+
+        is DirectAudioState.Failed -> ReasonLine(
+            stringResource(R.string.usb_audio_failed, state.detail),
+        )
+    }
+}
+
 @Composable
 private fun AudioTry(kind: TryKind, env: TryEnv, onTried: () -> Unit) {
     if (env.state is RouteState.DirectUsb) {
-        ReasonLine(AUDIO_STEP_REASON)
+        DirectUsbAudioTry(kind, env, onTried)
         return
     }
     if (env.state !is RouteState.AndroidMode) {
         ReasonLine(stringResource(R.string.tour_no_route))
+        return
+    }
+    // P44: the HD haptics channels are reachable only through the Direct USB claim
+    if (kind == TryKind.HAPTICS) {
+        ReasonLine(ANDROID_NO_HAPTICS)
         return
     }
     if (kind == TryKind.MIC) {
@@ -239,7 +304,7 @@ fun TryPanel(card: EndpointCard, env: TryEnv, onTried: () -> Unit, onMore: () ->
             is TryIt.Reason -> ReasonLine(tryIt.text)
 
             is TryIt.Action -> when (tryIt.kind) {
-                TryKind.MIC, TryKind.SPEAKER, TryKind.HEADPHONES -> AudioTry(
+                TryKind.MIC, TryKind.SPEAKER, TryKind.HEADPHONES, TryKind.HAPTICS -> AudioTry(
                     tryIt.kind,
                     env,
                     onTried,

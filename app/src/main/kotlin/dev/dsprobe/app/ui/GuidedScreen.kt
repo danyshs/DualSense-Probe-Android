@@ -63,6 +63,7 @@ import dev.dsprobe.app.AppLimits
 import dev.dsprobe.app.R
 import dev.dsprobe.app.audio.AndroidMic
 import dev.dsprobe.app.audio.AndroidTone
+import dev.dsprobe.app.audio.DirectAudio
 import dev.dsprobe.app.debug.Confidence
 import dev.dsprobe.app.debug.Connection
 import dev.dsprobe.app.debug.connectionOf
@@ -511,17 +512,17 @@ fun GuidedScreen(
     var detailsOpen by remember(card?.id) { mutableStateOf(false) }
     // opening the screen for the first time starts the walk; coming back keeps the place
     LaunchedEffect(tour) { if (!tour.isRunning && tour.answers.isEmpty()) tour.start() }
-    DisposableEffect(mic, tone) {
-        onDispose {
-            mic.stop()
-            tone.stop()
-        }
-    }
-    LaunchedEffect(card?.id) {
-        mic.stop()
-        tone.stop()
-    }
-    val env = TryEnv(view.state, view.locked, view.shown, session.outputs, mic, tone, micTap)
+    StopAudioTestsOnMove(mic, tone, card, session.usbAudio)
+    val env = TryEnv(
+        view.state,
+        view.locked,
+        view.shown,
+        session.outputs,
+        mic,
+        tone,
+        micTap,
+        session.usbAudio,
+    )
     val connection = connectionOf(view.state)
     LaunchedEffect(card?.id, connection) { tour.noteConnection(connection) }
     // the raw cards need the wire; Android mode has none, so they leave the deck
@@ -562,5 +563,28 @@ fun GuidedScreen(
             }
         }
         BottomBar(tour)
+    }
+}
+
+// every audio test stops when the card changes and when the screen goes away - the mic,
+// Android's tone, and the Direct USB worker alike, so no test outlives its card
+@Composable
+private fun StopAudioTestsOnMove(
+    mic: AndroidMic,
+    tone: AndroidTone,
+    card: EndpointCard?,
+    usbAudio: DirectAudio?,
+) {
+    DisposableEffect(mic, tone) {
+        onDispose {
+            mic.stop()
+            tone.stop()
+            usbAudio?.stop()
+        }
+    }
+    LaunchedEffect(card?.id) {
+        mic.stop()
+        tone.stop()
+        usbAudio?.stop()
     }
 }

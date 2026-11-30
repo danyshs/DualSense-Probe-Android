@@ -198,7 +198,7 @@
     <string name="rumble_stop">Stop</string>
     <string name="rumble_trace_title">Sent to the pad</string>
     <string name="rumble_trace_key">red left, green right (0 bottom, 255 top)</string>
-    <string name="rumble_hd_haptics">HD haptics: coming with audio</string>
+    <string name="rumble_hd_haptics">HD haptics play through the audio test on the Direct USB route.</string>
     <string name="pattern_constant">Constant</string>
     <string name="pattern_pulse">Pulse</string>
     <string name="pattern_ramp_up">Ramp up</string>
@@ -305,6 +305,10 @@
     <string name="tone_played">Played. Did you hear it from the pad?</string>
     <string name="tone_no_device">Android offers no output device for the pad (asked just now). Tap again if one appears.</string>
     <string name="tone_failed">Android would not take the tone for the pad\'s output.</string>
+    <string name="usb_audio_streaming">Streaming to the pad over Direct USB for one second.</string>
+    <string name="usb_tone_done">Packets out clean: %1$d of %2$d. Did you hear or feel it?</string>
+    <string name="usb_mic_done">Packets recorded clean: %1$d of %2$d. Loudest level %3$d%%. Nothing was saved.</string>
+    <string name="usb_audio_failed">Did not run: %1$s.</string>
     <string name="led_cd_on">Player LED %1$d, lit</string>
     <string name="led_cd_off">Player LED %1$d, off</string>
 </resources>

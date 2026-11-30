@@ -1,6 +1,7 @@
 package dev.dsprobe.app.route
 
 import dev.dsprobe.app.AppLimits
+import dev.dsprobe.app.audio.IsoNative
 import dev.dsprobe.app.debug.UsbOutputTrace
 import dev.dsprobe.app.debug.UsbSend
 import dev.dsprobe.app.debug.rawOutputBitOf
@@ -258,14 +259,28 @@ class DirectUsbRoute(
         if (current === this) current = null
     }
 
+    // Throwable, wider than boundary's Exception: a missing native library shows up as an
+    // UnsatisfiedLinkError, and the crash path must still give the pad back
+    @Suppress("TooGenericExceptionCaught")
+    private fun stopIsoAudioSafely() {
+        try {
+            IsoNative.isoStop()
+        } catch (e: Throwable) {
+            log("stop usb audio failed: $e")
+        }
+    }
+
     /**
      * The crash path: never joins (the crashing thread may be the writer). Stops both threads from
-     * sending, sends all-off itself, releases and closes. Never throws.
+     * sending, sends all-off itself, releases and closes. Never throws. A running audio test is
+     * only ticked to stop - its native loop sees the flag within one poll interval, so the close
+     * below never catches it with URBs in flight for long.
      */
     fun emergencyRelease() {
         if (linkReleased.get()) return
         readerStop.set(true)
         writer.halt()
+        stopIsoAudioSafely()
         boundary("emergency all-off", log) {
             val allOff = writer.allOffReport()
             val takenBytes = link.writeReport(allOff)
@@ -315,7 +330,10 @@ class DirectUsbRoute(
 
             is OutputRequest.RawBackToSafe -> writer.backToSafe()
 
-            is OutputRequest.AudioTone -> return ApiAnswer.Failed("audio is not built yet")
+            // audio runs on its own worker and claim (DirectAudio), never as a request
+            is OutputRequest.AudioTone -> return ApiAnswer.Failed(
+                "audio plays from its cards, not a request",
+            )
         }
         return if (taken) ApiAnswer.Ok else ApiAnswer.Failed("the pad is being handed back")
     }

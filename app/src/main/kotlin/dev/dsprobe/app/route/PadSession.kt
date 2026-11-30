@@ -9,6 +9,7 @@ import android.os.SystemClock
 import android.util.Log
 import dev.dsprobe.app.AppLimits
 import dev.dsprobe.app.CrashHandler
+import dev.dsprobe.app.audio.DirectAudio
 import dev.dsprobe.app.debug.DebugHub
 import dev.dsprobe.app.debug.DebugRunner
 import dev.dsprobe.app.debug.LogFooter
@@ -156,6 +157,10 @@ class PadSession(context: Context) : RouteHost {
     private val handler = Handler(Looper.getMainLooper())
     private val timers = HashMap<RouteTimer, Runnable>()
     private var direct: DirectUsbRoute? = null
+    private var directAudio: DirectAudio? = null
+
+    /** The Direct USB audio tests while that route is open; the guided cards fire them. */
+    val usbAudio: DirectAudio? get() = directAudio
     private var lastFirmware: FirmwareInfo? = null
     private var lastAnswers: AndroidAnswers? = null
     private val appContext: Context = context.applicationContext
@@ -225,6 +230,9 @@ class PadSession(context: Context) : RouteHost {
         outcome.link?.let { link ->
             val route = DirectUsbRoute(link, live, feed, ::onRouteFault, ::logWarn)
             direct = route
+            // the audio tests ride the same claim and the same writer; they claim the streaming
+            // interfaces around each run so the HID claim survives them (P2, P64)
+            directAudio = DirectAudio(link, route.writer, ::logWarn)
             route.start()
             lastFirmware = route.firmware
             outputs.reset()
@@ -239,7 +247,12 @@ class PadSession(context: Context) : RouteHost {
 
     override fun releaseDirectUsb() {
         val route = direct
+        val audio = directAudio
         direct = null
+        directAudio = null
+        // the audio test stops first: its native loop must be out before the write claim joins
+        // and the fd closes, and its join is bounded by the loop's poll interval
+        if (audio != null) boundary("stop usb audio", ::logWarn) { audio.stop() }
         if (route != null) boundary("release Direct USB", ::logWarn) { route.release() }
         outputs.reset()
         controller.post(RouteEvent.ReleaseFinished)

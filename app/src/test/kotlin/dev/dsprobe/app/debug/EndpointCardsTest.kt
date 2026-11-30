@@ -188,6 +188,8 @@ class EndpointCardsTest {
                         // the raw cards draw their own pickers, like the audio kinds
                         TryKind.LIGHTBAR_FADE,
                         TryKind.RAW_BITS,
+                        // the haptics card plays like the tone kinds
+                        TryKind.HAPTICS,
                     )
                 ) {
                     assertTrue(card.id, tryIt.choices.isNotEmpty())
@@ -229,16 +231,15 @@ class EndpointCardsTest {
         )
     }
 
-    @Test fun inputsAreStatedAsHandDrivenAndHdHapticsSaysWhyItCannotRun() {
+    @Test fun inputsAreStatedAsHandDrivenAndHdHapticsRunsAsAnAudioTry() {
         assertEquals(
             HAND_REASON,
             (cards.single { it.id == "in.stick.left" }.tryIt as TryIt.Reason).text,
         )
-        assertTrue(
-            (cards.single { it.id == "audio.haptics" }.tryIt as TryIt.Reason).text
-                .contains("audio step, not built yet"),
+        assertEquals(
+            TryIt.Action(TryKind.HAPTICS),
+            cards.single { it.id == "audio.haptics" }.tryIt,
         )
-        assertTrue(AUDIO_STEP_REASON.contains("needs the audio step, not built yet"))
     }
 
     @Test fun theLocationLineOfAPlayerLedCardCarriesTheLiveByte() {

@@ -100,7 +100,13 @@ private val OUTPUT_SPECS: List<OutputSpec> = listOf(
             "microphone volume: 0 to 0x40.",
         ),
         "Set by the speaker, headphones and microphone cards.",
-        listOf("P35", "P36"), listOf("out.audio"), TryIt.Reason(AUDIO_STEP_REASON),
+        // nothing to fire here: the audio tests write these bytes themselves
+        listOf("P35", "P36"),
+        listOf("out.audio"),
+        TryIt.Reason(
+            "The speaker, headphones and microphone tests set these bytes themselves; " +
+                "there is nothing to fire.",
+        ),
     ),
 )
 
@@ -199,9 +205,10 @@ private fun audioCard(
     tryIt = tryIt,
 )
 
-private const val NO_OUTPUT_DEVICE =
-    "Android lists no output device for the pad (FACTS P80), and Direct USB audio needs the " +
-        "audio step, not built yet."
+// Android mode cannot reach the haptics channels at all (P44); only the Direct USB claim does,
+// and the live panel shows the same wording
+const val ANDROID_NO_HAPTICS =
+    "Android offers no way to play the pad's HD haptics (P44); the Direct USB route does."
 
 fun audioCards(): List<EndpointCard> = listOf(
     audioCard(
@@ -250,7 +257,7 @@ fun audioCards(): List<EndpointCard> = listOf(
             "Feel the pad while it plays.",
         ),
         "P44",
-        TryIt.Reason(NO_OUTPUT_DEVICE),
+        TryIt.Action(TryKind.HAPTICS),
     ),
 )
 

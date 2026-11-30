@@ -36,6 +36,8 @@ private class ScriptLink(private val script: List<ReadResult>) : UsbLink {
 
     override fun readFeature(reportId: Int, length: Int): ByteArray? = null
     override fun releaseInterfaces() = Unit
+    override fun claimAudio(interfaceId: Int, altSetting: Int): Int? = null
+    override fun releaseAudio(interfaceId: Int) = Unit
     override fun close() = Unit
 }
 

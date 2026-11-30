@@ -67,7 +67,8 @@ private fun controlRows(kind: TryKind): Int = when (kind) {
     TryKind.LIGHTBAR_FADE -> CONTROL_LIGHTBAR_FADE_ROWS
     TryKind.RAW_BITS -> CONTROL_RAW_BITS_ROWS
     TryKind.MIC -> CONTROL_MIC_ROWS
-    TryKind.SPEAKER, TryKind.HEADPHONES -> CONTROL_AUDIO_ROWS
+    // haptics plays like a tone: the button, then one status line
+    TryKind.SPEAKER, TryKind.HEADPHONES, TryKind.HAPTICS -> CONTROL_AUDIO_ROWS
 }
 
 /** What a card declares for its main area. */
@@ -89,7 +90,13 @@ fun mainAreaOf(card: EndpointCard): MainArea {
  */
 fun mainTextOf(card: EndpointCard, connection: Connection): List<String> {
     val expected =
+<<<<<<< HEAD:app/src/main/kotlin/dev/dsprobe/app/debug/MainArea.kt
         if (connection == Connection.NONE) {
+=======
+        if (connection ==
+            Connection.NONE
+        ) {
+>>>>>>> 75b5660 (Stream and record USB audio through native isochronous transfers):app/src/main/kotlin/dev/dsprobe/app/debug/GuidedLayout.kt
             emptyList()
         } else {
             listOf(expectationOn(card.id, connection).text)

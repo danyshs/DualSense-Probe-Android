@@ -57,6 +57,7 @@ class TryItTest {
                 TryKind.MIC,
                 TryKind.SPEAKER,
                 TryKind.HEADPHONES,
+                TryKind.HAPTICS,
                 TryKind.LIGHTBAR_FADE,
                 TryKind.RAW_BITS,
             )

@@ -29,6 +29,18 @@ android {
         versionCode = 2
         versionName = "0.2.0"
         buildConfigField("String", "GIT_COMMIT", "\"${gitCommit()}\"")
+        ndk {
+            // the pad work is arm64; no other abi has been built or tested
+            abiFilters += "arm64-v8a"
+        }
+    }
+
+    // usbfs isochronous audio lives in iso.c; the rest of the app is Kotlin
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
     }
 
     compileOptions {
@@ -56,6 +68,8 @@ android {
         disable += "GradleDependency"
         disable += "LockedOrientationActivity" // the design locks the app to portrait
         disable += "DiscouragedApi" // same portrait lock, reported a second time
+        // the native audio loop is built for the Pixel's arm64-v8a only; no x86 pad exists to test
+        disable += "ChromeOsAbiSupport"
     }
 }
 

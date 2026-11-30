@@ -1,0 +1,26 @@
+# Lint for iso.c only. Same rule as everywhere in this repo: findings are
+# fixed, not silenced; the three checks turned off here are each noisy against
+# this exact code, with the reason beside them.
+Checks: >
+  bugprone-*,
+  -bugprone-easily-swappable-parameters,
+  clang-analyzer-*,
+  -clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling,
+  misc-*,
+  -misc-include-cleaner,
+  performance-*,
+  readability-function-size,
+  readability-named-parameter,
+  readability-inconsistent-declaration-parameter-name
+WarningsAsErrors: '*'
+
+# -bugprone-easily-swappable-parameters: the usbfs ABI and JNI signatures fix
+#  the parameter sets (fd/endpoint/count are what they are); the check fires on
+#  any two adjacent ints, which this file cannot avoid.
+# -clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling:
+#  bionic has no memset_s/memcpy_s; every length here is asserted or computed
+#  from the checked run bounds.
+# -misc-include-cleaner: self-contradictory on bionic (it rejects sys/ioctl.h
+#  as "not directly used" while demanding the header that provides _IOR, both
+#  from sys/ioctl.h).
+

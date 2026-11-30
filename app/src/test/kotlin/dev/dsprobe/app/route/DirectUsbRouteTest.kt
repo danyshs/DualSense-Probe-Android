@@ -63,6 +63,15 @@ private class FakeLink(private val script: List<ReadResult>) : UsbLink {
         )
     }
 
+    override fun claimAudio(interfaceId: Int, altSetting: Int): Int? {
+        events.add("claimAudio $interfaceId alt $altSetting")
+        return null
+    }
+
+    override fun releaseAudio(interfaceId: Int) {
+        events.add("releaseAudio $interfaceId")
+    }
+
     override fun close() {
         events.add("close")
     }

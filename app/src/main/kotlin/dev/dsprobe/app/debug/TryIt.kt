@@ -3,6 +3,7 @@ package dev.dsprobe.app.debug
 import androidx.annotation.StringRes
 import dev.dsprobe.app.AppLimits
 import dev.dsprobe.app.R
+import dev.dsprobe.app.audio.DirectAudioKind
 import dev.dsprobe.app.output.OutputController
 import dev.dsprobe.app.output.PatternId
 import dev.dsprobe.app.route.Feature
@@ -11,8 +12,8 @@ import dev.dsprobe.pad.MuteLed
 import dev.dsprobe.pad.Rgb
 
 /**
- * What a Try it button fires. MIC, SPEAKER and HEADPHONES go to Android's audio, the rest to
- * OutputController.
+ * What a Try it button fires. The audio kinds go to Android's audio in Android mode and to the
+ * pad's own streams in Direct USB; the rest to OutputController.
  */
 enum class TryKind {
     LIGHTBAR,
@@ -26,6 +27,7 @@ enum class TryKind {
     MIC,
     SPEAKER,
     HEADPHONES,
+    HAPTICS,
 }
 
 /** A card's Try it: something to fire, or the stated reason there is nothing to fire. */
@@ -63,6 +65,15 @@ enum class TryChoice(val kind: TryKind, @param:StringRes val labelRes: Int) {
  */
 fun choicesOf(kind: TryKind): List<TryChoice> = TryChoice.entries.filter { it.kind == kind }
 
+/** What Direct USB audio plays for a kind; null where the kind is not audio. */
+fun directAudioKindOf(kind: TryKind): DirectAudioKind? = when (kind) {
+    TryKind.MIC -> DirectAudioKind.MIC
+    TryKind.SPEAKER -> DirectAudioKind.SPEAKER
+    TryKind.HEADPHONES -> DirectAudioKind.HEADPHONES
+    TryKind.HAPTICS -> DirectAudioKind.HAPTICS
+    else -> null
+}
+
 /** The Android mode row that locks a kind of Try it, null where none does. */
 fun featureOf(kind: TryKind): Feature? = when (kind) {
     TryKind.LIGHTBAR -> Feature.LIGHTBAR
@@ -76,7 +87,7 @@ fun featureOf(kind: TryKind): Feature? = when (kind) {
     TryKind.TRIGGERS -> Feature.ADAPTIVE_TRIGGERS
 
     TryKind.ALL_OFF, TryKind.LIGHTBAR_FADE, TryKind.RAW_BITS, TryKind.MIC, TryKind.SPEAKER,
-    TryKind.HEADPHONES,
+    TryKind.HEADPHONES, TryKind.HAPTICS,
     -> null
 }
 

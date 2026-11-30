@@ -33,6 +33,10 @@ private class WriteLink(private val firmware: ByteArray?) : UsbLink {
 
     override fun releaseInterfaces() = Unit
 
+    override fun claimAudio(interfaceId: Int, altSetting: Int): Int? = null
+
+    override fun releaseAudio(interfaceId: Int) = Unit
+
     override fun close() = Unit
 }
 

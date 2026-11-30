@@ -54,7 +54,6 @@ const val BYTE_ALL = 0xff
 
 const val HAND_REASON =
     "Nothing to fire: this one is yours to move. Use the control and watch the value."
-const val AUDIO_STEP_REASON = "Direct USB audio needs the audio step, not built yet."
 
 /**
  * FACTS "Confirmed" text to a tag: only a plain yes is Proven; a row with a "not yet", a "no" or a

@@ -30,6 +30,16 @@ interface UsbLink {
      */
     fun releaseInterfaces()
 
+    /**
+     * Claims one audio interface and selects its alt setting (P2), so isochronous packets can
+     * stream; the returned fd is the usbfs one native calls ride on (P7). Null when the pad or
+     * the system refused the claim.
+     */
+    fun claimAudio(interfaceId: Int, altSetting: Int): Int?
+
+    /** P64: back to alt 0, then release the audio interface the claim above took. */
+    fun releaseAudio(interfaceId: Int)
+
     fun close()
 }
 
