@@ -22,26 +22,46 @@ private const val EXPECTED_ROWS = 2 // the one line of Expected here
 private const val REACTION_ROWS = 2 // "Did the pad react?" and its three buttons
 private const val REASON_ROWS = 1
 
+// the rows each kind's readout spent when the cards were laid out
+private const val READOUT_STICK_ROWS = 5
+private const val READOUT_TRIGGER_ROWS = 3
+private const val READOUT_BUTTONS_ROWS = 3
+private const val READOUT_MOTION_ROWS = 5
+private const val READOUT_FINGER_ROWS = 6
+private const val READOUT_TEXT_ROWS = 1
+private const val READOUT_BYTES_ROWS = 2
+private const val READOUT_NONE_ROWS = 0
+
 private fun readoutRows(kind: ReadoutKind): Int = when (kind) {
-    ReadoutKind.STICK -> 5
-    ReadoutKind.TRIGGER -> 3
-    ReadoutKind.BUTTONS -> 3
-    ReadoutKind.MOTION -> 5
-    ReadoutKind.FINGER -> 6
-    ReadoutKind.TEXT -> 1
-    ReadoutKind.BYTES -> 2
-    ReadoutKind.NONE -> 0
+    ReadoutKind.STICK -> READOUT_STICK_ROWS
+    ReadoutKind.TRIGGER -> READOUT_TRIGGER_ROWS
+    ReadoutKind.BUTTONS -> READOUT_BUTTONS_ROWS
+    ReadoutKind.MOTION -> READOUT_MOTION_ROWS
+    ReadoutKind.FINGER -> READOUT_FINGER_ROWS
+    ReadoutKind.TEXT -> READOUT_TEXT_ROWS
+    ReadoutKind.BYTES -> READOUT_BYTES_ROWS
+    ReadoutKind.NONE -> READOUT_NONE_ROWS
 }
 
+// the controls each action's try-it needs: bigger panels cost more rows
+private const val CONTROL_LIGHTBAR_ROWS = 3
+private const val CONTROL_PLAYER_LEDS_ROWS = 3
+private const val CONTROL_MUTE_LED_ROWS = 2
+private const val CONTROL_RUMBLE_ROWS = 3
+private const val CONTROL_TRIGGERS_ROWS = 2
+private const val CONTROL_ALL_OFF_ROWS = 5
+private const val CONTROL_MIC_ROWS = 3
+private const val CONTROL_AUDIO_ROWS = 2
+
 private fun controlRows(kind: TryKind): Int = when (kind) {
-    TryKind.LIGHTBAR -> 3
-    TryKind.PLAYER_LEDS -> 3
-    TryKind.MUTE_LED -> 2
-    TryKind.RUMBLE -> 3
-    TryKind.TRIGGERS -> 2
-    TryKind.ALL_OFF -> 5
-    TryKind.MIC -> 3
-    TryKind.SPEAKER, TryKind.HEADPHONES -> 2
+    TryKind.LIGHTBAR -> CONTROL_LIGHTBAR_ROWS
+    TryKind.PLAYER_LEDS -> CONTROL_PLAYER_LEDS_ROWS
+    TryKind.MUTE_LED -> CONTROL_MUTE_LED_ROWS
+    TryKind.RUMBLE -> CONTROL_RUMBLE_ROWS
+    TryKind.TRIGGERS -> CONTROL_TRIGGERS_ROWS
+    TryKind.ALL_OFF -> CONTROL_ALL_OFF_ROWS
+    TryKind.MIC -> CONTROL_MIC_ROWS
+    TryKind.SPEAKER, TryKind.HEADPHONES -> CONTROL_AUDIO_ROWS
 }
 
 /** What a card declares for its main area. */
@@ -63,13 +83,21 @@ fun mainAreaOf(card: EndpointCard): MainArea {
  */
 fun mainTextOf(card: EndpointCard, connection: Connection): List<String> {
     val expected =
-        if (connection == Connection.NONE) emptyList() else listOf(expectationOn(card.id, connection).text)
+        if (connection == Connection.NONE) {
+            emptyList()
+        } else {
+            listOf(expectationOn(card.id, connection).text)
+        }
     return listOf(card.title) + expected
 }
 
 /** The words the Details sheet carries: every location line and the guess. */
-fun detailsTextOf(card: EndpointCard, route: Route, playerLeds: Int, noAndroidEvent: String): List<String> =
-    locationLines(card, playerLeds, route, noAndroidEvent) + guessText(card, route)
+fun detailsTextOf(
+    card: EndpointCard,
+    route: Route,
+    playerLeds: Int,
+    noAndroidEvent: String,
+): List<String> = locationLines(card, playerLeds, route, noAndroidEvent) + guessText(card, route)
 
 /** The Back chevron shows after the first card, until the user has swiped once. */
 fun chevronBackShown(page: Int, hasSwiped: Boolean): Boolean = page > 0 && !hasSwiped

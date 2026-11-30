@@ -234,11 +234,7 @@ private fun TriggerReadout(r: Readout.Trigger, route: Route) {
 }
 
 @Composable
-private fun HeldPill(
-    label: String?,
-    isDown: Boolean,
-    modifier: Modifier = Modifier,
-) {
+private fun HeldPill(label: String?, isDown: Boolean, modifier: Modifier = Modifier) {
     val scheme = MaterialTheme.colorScheme
     val state = stringResource(if (isDown) R.string.readout_pressed else R.string.readout_released)
     Surface(

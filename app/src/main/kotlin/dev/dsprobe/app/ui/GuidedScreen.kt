@@ -4,8 +4,8 @@ import android.Manifest
 import android.util.Log
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -43,9 +43,9 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -64,21 +64,21 @@ import dev.dsprobe.app.R
 import dev.dsprobe.app.audio.AndroidMic
 import dev.dsprobe.app.audio.AndroidTone
 import dev.dsprobe.app.debug.Confidence
-import dev.dsprobe.app.debug.connectionOf
 import dev.dsprobe.app.debug.DebugRunner
 import dev.dsprobe.app.debug.EndpointCard
 import dev.dsprobe.app.debug.EndpointTour
 import dev.dsprobe.app.debug.Readout
 import dev.dsprobe.app.debug.ReadoutKind
+import dev.dsprobe.app.debug.RowLines
 import dev.dsprobe.app.debug.TryIt
 import dev.dsprobe.app.debug.TryKind
+import dev.dsprobe.app.debug.Verdict
 import dev.dsprobe.app.debug.chevronBackShown
 import dev.dsprobe.app.debug.chevronNextShown
-import dev.dsprobe.app.debug.readoutKindOf
-import dev.dsprobe.app.debug.RowLines
-import dev.dsprobe.app.debug.Verdict
+import dev.dsprobe.app.debug.connectionOf
 import dev.dsprobe.app.debug.guessText
 import dev.dsprobe.app.debug.locationLines
+import dev.dsprobe.app.debug.readoutKindOf
 import dev.dsprobe.app.debug.sheetLines
 import dev.dsprobe.app.output.OutputsShown
 import dev.dsprobe.app.route.PadSession
@@ -210,12 +210,7 @@ private fun ReactionOrAnswer(tour: EndpointTour, env: TryEnv) {
  * rows (see mainAreaOf). Everything long is in the Details sheet.
  */
 @Composable
-private fun CardBody(
-    tour: EndpointTour,
-    card: EndpointCard,
-    env: TryEnv,
-    live: CardLive,
-) {
+private fun CardBody(tour: EndpointTour, card: EndpointCard, env: TryEnv, live: CardLive) {
     Column(
         Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -442,8 +437,14 @@ private fun EdgeChevron(isShown: Boolean, isRight: Boolean, modifier: Modifier) 
         label = "chevron",
     )
     if (alpha <= 0f) return
+    val arrow =
+        if (isRight) {
+            Icons.AutoMirrored.Filled.KeyboardArrowRight
+        } else {
+            Icons.AutoMirrored.Filled.KeyboardArrowLeft
+        }
     Icon(
-        if (isRight) Icons.AutoMirrored.Filled.KeyboardArrowRight else Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+        arrow,
         stringResource(if (isRight) R.string.chevron_next_cd else R.string.chevron_back_cd),
         modifier.alpha(alpha).size(CHEVRON_SIZE_DP.dp),
         tint = MaterialTheme.colorScheme.primary,
@@ -452,23 +453,31 @@ private fun EdgeChevron(isShown: Boolean, isRight: Boolean, modifier: Modifier) 
 
 private const val CHEVRON_SIZE_DP = 40
 
+/** What one page renders with: the state a card body needs, plus the pager lock and share. */
+private class GuidedPagesState(
+    val env: TryEnv,
+    val live: CardLive,
+    val isLocked: Boolean,
+    val onShare: () -> Unit,
+)
+
 /** The pager's pages: the open card in full, the neighbours as a title while one is dragged in. */
 @OptIn(ExperimentalFoundationApi::class) // see SyncPager
 @Composable
-private fun GuidedPages(
-    tour: EndpointTour,
-    pager: PagerState,
-    env: TryEnv,
-    live: CardLive,
-    isLocked: Boolean,
-    onShare: () -> Unit,
-) {
-    HorizontalPager(pager, Modifier.fillMaxSize(), userScrollEnabled = !isLocked) { page ->
+private fun GuidedPages(tour: EndpointTour, pager: PagerState, state: GuidedPagesState) {
+    HorizontalPager(pager, Modifier.fillMaxSize(), userScrollEnabled = !state.isLocked) { page ->
         val card = tour.cards.getOrNull(page)
         when {
-            card == null -> Summary(tour, onShare)
-            page == tour.index -> CardBody(tour, card, env, live)
-            else -> Text(card.title, Modifier.padding(16.dp), style = MaterialTheme.typography.headlineSmall)
+            card == null -> Summary(tour, state.onShare)
+
+            page == tour.index -> CardBody(tour, card, state.env, state.live)
+
+            else ->
+                Text(
+                    card.title,
+                    Modifier.padding(16.dp),
+                    style = MaterialTheme.typography.headlineSmall,
+                )
         }
     }
 }
@@ -525,7 +534,7 @@ fun GuidedScreen(
         CloseBar(R.string.tour_title, R.string.tour_leave, actions.onUp)
         ConnectionLine(connection)
         Box(Modifier.weight(1f).fillMaxWidth()) {
-            GuidedPages(tour, pager, env, live, detailsOpen, share)
+            GuidedPages(tour, pager, GuidedPagesState(env, live, detailsOpen, share))
             val page = pager.currentPage
             EdgeChevron(
                 chevronNextShown(page, tour.pageCount, hasSwiped),

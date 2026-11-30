@@ -36,9 +36,15 @@ class FeedPump {
                     traceVersion.longValue = hub.trace.version
                 }
                 val card = hub.tour.current
-                val next = card?.let {
-                    tracker.read(it, session.live.takeFrame().state, hub.trace.latestReport, frameMs)
-                }
+                val next =
+                    card?.let {
+                        tracker.read(
+                            it,
+                            session.live.takeFrame().state,
+                            hub.trace.latestReport,
+                            frameMs,
+                        )
+                    }
                 if (readout.value != next) readout.value = next
             }
         }

@@ -12,47 +12,57 @@ private const val USB_NO_CHANGE =
 // the order inside a card is the order shown
 private val ANDROID_FACTS: List<AndroidFact> = listOf(
     AndroidFact(
-        "in.buttons.face", "Activity.dispatchKeyEvent",
+        "in.buttons.face",
+        "Activity.dispatchKeyEvent",
         "Android: each press arrives as a key event, down then up.",
     ),
     AndroidFact(
-        "in.buttons.system", "KeyEvent for Mute",
+        "in.buttons.system",
+        "KeyEvent for Mute",
         "Android: Mute sends no key event of any code; pressing it toggles the mute LED on the " +
             "pad itself.",
     ),
     AndroidFact(
-        "in.gyro", "SensorManager TYPE_GYROSCOPE range",
+        "in.gyro",
+        "SensorManager TYPE_GYROSCOPE range",
         "Android: range 2048, reported in rad/s.",
     ),
     AndroidFact(
-        "in.accel", "SensorManager TYPE_ACCELEROMETER range",
+        "in.accel",
+        "SensorManager TYPE_ACCELEROMETER range",
         "Android: range 4, reported in m/s squared.",
     ),
     AndroidFact(
-        "in.battery", "InputDevice.getBatteryState()",
+        "in.battery",
+        "InputDevice.getBatteryState()",
         "Android: getBatteryState() gives whether a battery is present, its capacity from 0 to " +
             "1 and its status. On USB it answers capacity -0.01 and status unknown (FACTS P79).",
     ),
     AndroidFact(
-        "out.rumble", "VibratorManager vibrator ids",
+        "out.rumble",
+        "VibratorManager vibrator ids",
         "Android: the left motor is vibrator id 0 and the right is id 1, amplitude 1 to 255. " +
             "It feels weaker than Direct USB.",
     ),
     AndroidFact(
-        "out.lightbar", "LightsManager light 'indicator'",
+        "out.lightbar",
+        "LightsManager light 'indicator'",
         "Android: this is the light named 'indicator'. $USB_NO_CHANGE",
     ),
     AndroidFact(
-        "out.player_leds", "LightsManager lights 'player-1' to 'player-5'",
+        "out.player_leds",
+        "LightsManager lights 'player-1' to 'player-5'",
         "Android: these are the lights named 'player-1' to 'player-5', which take brightness " +
             "only. $USB_NO_CHANGE",
     ),
     AndroidFact(
-        "audio.mic", "AudioManager.getDevices(GET_DEVICES_INPUTS)",
+        "audio.mic",
+        "AudioManager.getDevices(GET_DEVICES_INPUTS)",
         "Android: lists the pad's microphone as a USB headset input at 48 kHz, 2 channels.",
     ),
     AndroidFact(
-        "audio.speaker", "AudioManager.getDevices(GET_DEVICES_OUTPUTS)",
+        "audio.speaker",
+        "AudioManager.getDevices(GET_DEVICES_OUTPUTS)",
         "Android: lists no output device for the pad (FACTS P80), for the speaker or the " +
             "headphones.",
     ),

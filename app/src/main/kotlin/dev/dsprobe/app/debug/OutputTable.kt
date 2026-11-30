@@ -68,8 +68,7 @@ fun offRows(shown: OutputsShown, drivable: Set<OutputKind>): List<OffRow> =
     }
 
 /** A drivable row still on after Everything off was pressed. */
-fun isFailed(row: OffRow, offPressed: Boolean): Boolean =
-    offPressed && row.isDrivable && row.isOn
+fun isFailed(row: OffRow, offPressed: Boolean): Boolean = offPressed && row.isDrivable && row.isOn
 
 /**
  * Asks every output in [drivable] to come on: lightbar white, all five player LEDs, mute LED on,

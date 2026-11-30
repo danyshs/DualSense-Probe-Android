@@ -54,7 +54,11 @@ class EndpointTour(val cards: List<EndpointCard>) {
     /** Everything visited so far, in card order, for the log. */
     val answers: List<CardAnswer> get() = entries.values.map {
         CardAnswer(
-            it.card.id, it.card.confidence, it.verdict, it.note, it.seen.toList(),
+            it.card.id,
+            it.card.confidence,
+            it.verdict,
+            it.note,
+            it.seen.toList(),
             it.connection,
         )
     }
@@ -189,8 +193,8 @@ fun tourLines(answers: List<CardAnswer>): List<String> {
     val out = ArrayList<String>()
     for (a in answers) {
         out.add(
-            "endpoint id=${a.cardId} connection=${a.connection.tag} confidence=${a.confidence} answer=${a.verdict ?: "none"} " +
-                "seen=${a.seen.size} note=${a.note.ifEmpty { "-" }}",
+            "endpoint id=${a.cardId} connection=${a.connection.tag} confidence=${a.confidence} " +
+                "answer=${a.verdict ?: "none"} seen=${a.seen.size} note=${a.note.ifEmpty { "-" }}",
         )
         for (row in a.seen) {
             out.add(

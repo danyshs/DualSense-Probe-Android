@@ -137,7 +137,8 @@ fun locationLines(
 
 /**
  * Every endpoint the guided test visits, in order: input controls, free report bytes, outputs,
- * audio, firmware. Android's own facts ride on the cards they belong to. Bounded by [AppLimits.TOUR_CARDS_MAX].
+ * audio, firmware. Android's own facts ride on the cards they belong to.
+ * Bounded by [AppLimits.TOUR_CARDS_MAX].
  */
 fun buildEndpointCards(): List<EndpointCard> {
     val cards = ArrayList<EndpointCard>()

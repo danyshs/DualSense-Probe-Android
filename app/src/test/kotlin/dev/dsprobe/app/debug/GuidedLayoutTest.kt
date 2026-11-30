@@ -66,7 +66,10 @@ class GuidedLayoutTest {
             )
             most = maxOf(most, rows)
         }
-        println("guided layout: ${cards.size} cards measured, most rows $most of ${AppLimits.GUIDED_MAIN_ROWS_MAX}")
+        println(
+            "guided layout: ${cards.size} cards measured, " +
+                "most rows $most of ${AppLimits.GUIDED_MAIN_ROWS_MAX}",
+        )
     }
 
     @Test fun detailsContentIsNotInTheMainArea() {
@@ -75,13 +78,21 @@ class GuidedLayoutTest {
                 val details = detailsTextOf(card, route, 0, NO_EVENT)
                 assertTrue("${card.id} has no details", details.isNotEmpty())
                 val lines = details.flatMap { it.lines() }.filter { it.isNotBlank() }
-                for (connection in Connection.MEASURABLE) {
-                    val main = mainTextOf(card, connection)
-                    for (text in main) {
-                        for (line in lines) {
-                            assertFalse("${card.id}: \"$line\" is in the main area", text.contains(line))
-                        }
-                    }
+                assertMainAreaFreeOfDetails(card, lines)
+            }
+        }
+    }
+
+    // the nested loops live here so the test itself stays one level deep
+    private fun assertMainAreaFreeOfDetails(card: EndpointCard, lines: List<String>) {
+        for (connection in Connection.MEASURABLE) {
+            val main = mainTextOf(card, connection)
+            for (text in main) {
+                for (line in lines) {
+                    assertFalse(
+                        "${card.id}: \"$line\" is in the main area",
+                        text.contains(line),
+                    )
                 }
             }
         }
