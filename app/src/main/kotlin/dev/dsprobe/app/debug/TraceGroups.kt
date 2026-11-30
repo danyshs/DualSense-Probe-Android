@@ -24,6 +24,7 @@ val TRACE_GROUPS: List<TraceGroup> = listOf(
     TraceGroup("mute_led", R.string.group_mute_led, listOf("out.led.mute")),
     TraceGroup("rumble", R.string.group_rumble, listOf("out.rumble")),
     TraceGroup("trigger_effects", R.string.group_trigger_effects, listOf("out.trigger")),
+    TraceGroup("raw_bits", R.string.group_raw_bits, listOf("out.raw")),
 )
 
 /** Everything checked except Motion, which changes every report. */

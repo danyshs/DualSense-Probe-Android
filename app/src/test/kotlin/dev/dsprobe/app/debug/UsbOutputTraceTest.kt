@@ -1,7 +1,11 @@
 package dev.dsprobe.app.debug
 
 import dev.dsprobe.app.TestFixtures
+import dev.dsprobe.app.route.OutputRequest
+import dev.dsprobe.pad.Limits
 import dev.dsprobe.pad.OutputField
+import dev.dsprobe.pad.RELEASE_FIELDS
+import dev.dsprobe.pad.buildRawOutput
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -13,10 +17,12 @@ private val NOT_VALUE_BYTES = setOf(0, 1, 2, 39) // the report id and the three 
 private fun send(
     report: ByteArray,
     fields: Set<OutputField>,
-    ok: Boolean = true,
+    takenBytes: Int = report.size,
     isResend: Boolean = false,
     isFinal: Boolean = false,
-) = UsbSend(report, fields, "test request", ok, isFinal, isResend)
+    raw: OutputRequest.RawBit? = null,
+// the constructor's order is takenBytes, isFinal, isResend — keep the names honest
+) = UsbSend(report, fields, "test request", takenBytes, isFinal, isResend, raw)
 
 class UsbOutputTraceTest {
     @Test fun eachGoldenListsExactlyItsNonZeroValueBytesAndNothingElse() {
@@ -61,7 +67,7 @@ class UsbOutputTraceTest {
             text,
             text.contains("byte 2 (flag1) bit 0x04 lightbar (45 red, 46 green, 47 blue) [P43]"),
         )
-        for (part in listOf("fields LIGHTBAR", "63 bytes sent ok", "request test request")) {
+        for (part in listOf("fields LIGHTBAR", "pad took 63 of 63 bytes", "request test request")) {
             assertTrue(text, text.contains(part))
         }
     }
@@ -96,8 +102,9 @@ class UsbOutputTraceTest {
     @Test fun aReportThePadDidNotTakeLeavesTheShadowAndSaysSo() {
         val trace = UsbOutputTrace()
         val red = TestFixtures.bytes("golden/lightbar-ff0000.hex")
-        val failed = checkNotNull(trace.row(send(red, setOf(OutputField.LIGHTBAR), ok = false), 0L))
-        assertTrue(failed.text, failed.text.contains("NOT taken by bulkTransfer"))
+        val failed =
+            checkNotNull(trace.row(send(red, setOf(OutputField.LIGHTBAR), takenBytes = -1), 0L))
+        assertTrue(failed.text, failed.text.contains("NOT taken (bulkTransfer -1)"))
         val again = checkNotNull(trace.row(send(red, setOf(OutputField.LIGHTBAR)), 1L))
         assertTrue("the failed send did not count as sent", again.text.contains("45: 00 -> ff"))
     }
@@ -145,14 +152,53 @@ class UsbOutputTraceTest {
         assertTrue(row.text, row.text.contains("no value byte changed"))
     }
 
-    @Test fun aFlagBitNoGroupNamesIsShownAsUnknownNeverHidden() {
-        val report = TestFixtures.bytes("golden/lightbar-ff0000.hex").copyOf()
-        report[2] = (report[2].toInt() or 0x08).toByte()
-        assertEquals(1, unknownFlagBits(report).size)
-        val text = checkNotNull(
-            UsbOutputTrace().row(send(report, setOf(OutputField.LIGHTBAR)), 0L),
-        ).text
-        assertTrue(text, text.contains("UNKNOWN flag1 byte 2 bits 0x08"))
+    @Test fun theTablesNameEveryFlagBitSoNoBitIsEverHidden() {
+        for (flagByte in Limits.OUTPUT_FLAG_BYTES) {
+            assertEquals("every bit of byte $flagByte is named", 0xff, namedFlagBits(flagByte))
+        }
+        for (bit in RAW_OUTPUT_BITS) {
+            assertTrue(
+                "bit 0x%02x also has a named group".format(bit.flagBit),
+                OUTPUT_FLAG_GROUPS.none { g ->
+                    g.flagByte == bit.flagByte && g.flagBit == bit.flagBit
+                },
+            )
+            assertTrue(
+                "value byte ${bit.valueByte} is not a byte a report can hold",
+                bit.valueByte in 1 until Limits.USB_OUTPUT_REPORT_BYTES &&
+                    bit.valueByte !in Limits.OUTPUT_FLAG_BYTES,
+            )
+            assertTrue(
+                "value byte ${bit.valueByte} collides with a named group's bytes",
+                OUTPUT_FLAG_GROUPS.none { g ->
+                    g.flagByte == bit.flagByte && bit.valueByte in g.valueOffsets
+                },
+            )
+        }
+        // P41 is named, so it is not one of the unknown bits
+        assertEquals(
+            RAW_OUTPUT_BITS.size - 1,
+            UNKNOWN_OUTPUT_BITS.size,
+        )
+        assertTrue(UNKNOWN_OUTPUT_BITS.all { it.factsRow == null })
+    }
+
+    @Test fun aRawSendIsOneRowThatNamesItsBitAndItsTakenBytes() {
+        val report = buildRawOutput(39, 0x02, 42, 0x10u)
+        val row = checkNotNull(
+            UsbOutputTrace().row(
+                send(report, emptySet(), raw = OutputRequest.RawBit(39, 0x02, 42, 0x10u)),
+                0L,
+            ),
+        )
+        assertEquals("out.raw", row.control)
+        for (part in listOf(
+            "bytes 42: 00 -> 10",
+            "byte 39 (flag2) bit 0x02 [P41]",
+            "pad took 63 of 63 bytes",
+        )) {
+            assertTrue(row.text, row.text.contains(part))
+        }
     }
 
     @Test fun controlIdsFollowTheFields() {
@@ -163,6 +209,11 @@ class UsbOutputTraceTest {
             controlOfFields(setOf(OutputField.LIGHTBAR, OutputField.PLAYER_LEDS), false),
         )
         assertEquals("out.release", controlOfFields(setOf(OutputField.LIGHTBAR), true))
+        assertEquals(
+            "the back-to-safe all-off is a release too",
+            "out.release",
+            controlOfFields(RELEASE_FIELDS, false),
+        )
     }
 
     @Test fun aWrongSizedReportIsRefused() {

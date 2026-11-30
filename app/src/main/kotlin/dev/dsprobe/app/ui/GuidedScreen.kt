@@ -64,6 +64,8 @@ import dev.dsprobe.app.R
 import dev.dsprobe.app.audio.AndroidMic
 import dev.dsprobe.app.audio.AndroidTone
 import dev.dsprobe.app.debug.Confidence
+import dev.dsprobe.app.debug.Connection
+import dev.dsprobe.app.debug.connectionOf
 import dev.dsprobe.app.debug.DebugRunner
 import dev.dsprobe.app.debug.EndpointCard
 import dev.dsprobe.app.debug.EndpointTour
@@ -522,6 +524,8 @@ fun GuidedScreen(
     val env = TryEnv(view.state, view.locked, view.shown, session.outputs, mic, tone, micTap)
     val connection = connectionOf(view.state)
     LaunchedEffect(card?.id, connection) { tour.noteConnection(connection) }
+    // the raw cards need the wire; Android mode has none, so they leave the deck
+    LaunchedEffect(connection) { tour.noteRawWire(connection == Connection.DIRECT_USB) }
     val share: () -> Unit = {
         boundary("share log", {
             Log.w(TAG, it)

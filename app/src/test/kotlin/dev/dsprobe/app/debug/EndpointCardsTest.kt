@@ -97,9 +97,12 @@ class EndpointCardsTest {
     }
 
     @Test fun anUnknownCardAsksToWatchAndSaysWhichByteToShow() {
-        val unknown = cards.filter { it.confidence == Confidence.UNKNOWN }
-        assertTrue(unknown.isNotEmpty())
-        for (card in unknown) {
+        val unknownInputs = cards.filter {
+            it.confidence == Confidence.UNKNOWN &&
+                (it.kind == CardKind.INPUT_FIELD || it.kind == CardKind.INPUT_RANGE)
+        }
+        assertTrue(unknownInputs.isNotEmpty())
+        for (card in unknownInputs) {
             assertTrue(
                 card.id,
                 card.rawByte >= 1 &&
@@ -107,6 +110,18 @@ class EndpointCardsTest {
                         "Try: tilt, press every button, touch the pad, plug headphones. Watch " +
                             "the value.",
                     ),
+            )
+        }
+        // the unknown raw card lists the table's unexplained bits instead, one line each
+        val raw = cards.single { it.id == "out.raw_bits" }
+        assertEquals(Confidence.UNKNOWN, raw.confidence)
+        assertEquals(UNKNOWN_OUTPUT_BITS.size, raw.where.size)
+        for (bit in UNKNOWN_OUTPUT_BITS) {
+            assertTrue(
+                bit.id,
+                raw.where.any {
+                    it.contains(bit.label) && it.endsWith("value byte ${bit.valueByte}")
+                },
             )
         }
     }
@@ -166,7 +181,14 @@ class EndpointCardsTest {
                 )
 
                 is TryIt.Action -> if (tryIt.kind !in
-                    setOf(TryKind.MIC, TryKind.SPEAKER, TryKind.HEADPHONES)
+                    setOf(
+                        TryKind.MIC,
+                        TryKind.SPEAKER,
+                        TryKind.HEADPHONES,
+                        // the raw cards draw their own pickers, like the audio kinds
+                        TryKind.LIGHTBAR_FADE,
+                        TryKind.RAW_BITS,
+                    )
                 ) {
                     assertTrue(card.id, tryIt.choices.isNotEmpty())
                 }
@@ -181,11 +203,22 @@ class EndpointCardsTest {
             "out.mute_led" to TryKind.MUTE_LED,
             "out.rumble_both_modes" to TryKind.ALL_OFF, "audio.mic" to TryKind.MIC,
             "audio.speaker" to TryKind.SPEAKER, "audio.headphones" to TryKind.HEADPHONES,
+            "out.lightbar_setup" to TryKind.LIGHTBAR_FADE, "out.raw_bits" to TryKind.RAW_BITS,
         )
         for ((id, kind) in driven) {
             val action = cards.single { it.id == id }.tryIt
             assertEquals(id, kind, (action as TryIt.Action).kind)
         }
+    }
+
+    @Test fun theP41CardIsItsOwnCardAndTheOtherRawBitsShareOne() {
+        val rawCards = cards.filter { it.kind == CardKind.RAW_OUTPUT }
+        assertEquals(listOf("out.lightbar_setup", "out.raw_bits"), rawCards.map { it.id })
+        val p41 = rawCards.single { it.id == "out.lightbar_setup" }
+        assertEquals("P41", p41.factsRow)
+        assertEquals(Confidence.DOCUMENTED, p41.confidence)
+        assertTrue(p41.guess, p41.guess.contains("bit 1 fades the light out"))
+        assertEquals(listOf("out.raw"), rawCards.flatMap { it.listens }.distinct())
     }
 
     @Test fun theMergedTriggerCardOffersBothTriggersAndOff() {

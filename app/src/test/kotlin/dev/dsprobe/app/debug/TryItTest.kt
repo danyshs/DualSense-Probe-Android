@@ -6,6 +6,7 @@ import dev.dsprobe.app.route.ApiAnswer
 import dev.dsprobe.app.route.OutputRequest
 import dev.dsprobe.app.route.PadRoute
 import dev.dsprobe.app.route.Route
+import dev.dsprobe.pad.Limits
 import dev.dsprobe.pad.MuteLed
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -50,8 +51,17 @@ class TryItTest {
     }
 
     @Test fun theBigButtonOfEachKindIsItsFirstChoiceAndEveryOutputKindHasChoices() {
+        // these draw their own controls instead of a choice list
+        val kindsWithTheirOwnControls =
+            setOf(
+                TryKind.MIC,
+                TryKind.SPEAKER,
+                TryKind.HEADPHONES,
+                TryKind.LIGHTBAR_FADE,
+                TryKind.RAW_BITS,
+            )
         for (kind in TryKind.entries) {
-            if (kind == TryKind.MIC || kind == TryKind.SPEAKER || kind == TryKind.HEADPHONES) {
+            if (kind in kindsWithTheirOwnControls) {
                 assertTrue(kind.name, choicesOf(kind).isEmpty())
             } else {
                 assertTrue(kind.name, choicesOf(kind).isNotEmpty())
@@ -59,6 +69,24 @@ class TryItTest {
         }
         assertEquals(TryChoice.RUMBLE_BOTH, choicesOf(TryKind.RUMBLE).first())
         assertEquals(TryChoice.MUTE_PULSE, choicesOf(TryKind.MUTE_LED).first())
+    }
+
+    @Test fun rawSendsGoThroughTheControllerAndClampTheirValueToOneByte() {
+        val route = RecordingRoute()
+        val controller = OutputController({ LiveRoute(route, Route.DIRECT_USB) }, { 1_000L }, { })
+        controller.sendRawBit(39, 0x02, 42, 300)
+        assertEquals(
+            listOf(OutputRequest.RawBit(39, 0x02, 42, Limits.OUTPUT_VALUE_MAX.toUByte())),
+            route.sent,
+        )
+        controller.backToSafe()
+        assertEquals(
+            listOf<OutputRequest>(
+                OutputRequest.RawBit(39, 0x02, 42, Limits.OUTPUT_VALUE_MAX.toUByte()),
+                OutputRequest.RawBackToSafe,
+            ),
+            route.sent,
+        )
     }
 
     @Test fun everythingOffReleasesRumbleTriggersLightbarLedsAndMuteLed() {

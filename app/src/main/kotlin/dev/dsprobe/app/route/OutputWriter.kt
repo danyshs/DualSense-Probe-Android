@@ -8,29 +8,32 @@ import dev.dsprobe.pad.RELEASE_FIELDS
 import dev.dsprobe.pad.RumbleMode
 import dev.dsprobe.pad.TriggerEffect
 import dev.dsprobe.pad.allOff
+import dev.dsprobe.pad.buildRawOutput
 import dev.dsprobe.pad.buildUsbOutput
 import java.util.EnumSet
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 
-/** Where finished reports go: true when the pad took all of it. */
+/** Where finished reports go: the bytes the pad took, or `bulkTransfer`'s negative code. */
 fun interface ReportSink {
-    fun send(report: ByteArray): Boolean
+    fun send(report: ByteArray): Int
 }
 
+/** What one send produced: what the pad took, and which kind of send it was. */
+data class SendOutcome(
+    val takenBytes: Int,
+    val isFinal: Boolean,
+    val isResend: Boolean,
+    val raw: OutputRequest.RawBit? = null,
+)
+
 /**
- * Told after every send, on the writer thread: the report, what it carried, and whether the pad
- * took it. Must not throw.
+ * Told after every send, on the writer thread: the report, what it carried, and the
+ * [SendOutcome]. Must not throw.
  */
 fun interface SendObserver {
-    fun sent(
-        report: ByteArray,
-        fields: Set<OutputField>,
-        ok: Boolean,
-        isFinal: Boolean,
-        isResend: Boolean,
-    )
+    fun sent(report: ByteArray, fields: Set<OutputField>, outcome: SendOutcome)
 }
 
 private sealed interface Plan {
@@ -42,6 +45,7 @@ private sealed interface Plan {
         val isFinal: Boolean,
         val rumble: MotorLevels?,
         val isResend: Boolean = false,
+        val raw: OutputRequest.RawBit? = null,
     ) : Plan
 }
 
@@ -59,7 +63,7 @@ class OutputWriter(
     private val nowMs: () -> Long,
     private val onFailing: (String) -> Unit,
     private val log: (String) -> Unit,
-    private val observer: SendObserver = SendObserver { _, _, _, _, _ -> },
+    private val observer: SendObserver = SendObserver { _, _, _ -> },
 ) {
     private val lock = ReentrantLock()
     private val wake = lock.newCondition()
@@ -78,6 +82,13 @@ class OutputWriter(
     private var finalPlanned = false
     private var failuresInARow = 0
     private var failingReported = false
+    private val rawPending = ArrayDeque<OutputRequest.RawBit>()
+    private var allOffPending = false
+    private var lastFailedTakenBytes = 0
+
+    @Volatile
+    var rawDroppedCount = 0L
+        private set
 
     @Volatile
     private var halted = false
@@ -210,6 +221,48 @@ class OutputWriter(
         }
 
     /**
+     * One raw flag bit with its one value byte (P30), queued for the writer thread like any other
+     * send. False (and counted) once the release has begun or the queue is full.
+     */
+    fun sendRawBit(req: OutputRequest.RawBit): Boolean = lock.withLock {
+        if (closing) {
+            droppedAfterCloseCount += 1
+            return@withLock false
+        }
+        if (rawPending.size >= AppLimits.RAW_SENDS_PENDING_MAX) {
+            rawDroppedCount += 1
+            return@withLock false
+        }
+        rawPending.add(req)
+        poke()
+        true
+    }
+
+    /**
+     * The raw cards' "back to safe": the standard all-off (release) report once, on the writer
+     * thread. The held state is forgotten too — dirty, touched and every deadline — so the
+     * half-second resend cannot undo the all-off with an older value.
+     */
+    fun backToSafe(): Boolean = lock.withLock {
+        if (closing) {
+            droppedAfterCloseCount += 1
+            return@withLock false
+        }
+        state = OutputState.allOff()
+        dirty.clear()
+        touched.clear()
+        rumbleDeadlineMs = null
+        rumbleSteps = null
+        rumbleStepIndex = -1
+        rightTriggerDeadlineMs = null
+        leftTriggerDeadlineMs = null
+        rawPending.clear()
+        allOffPending = true
+        poke()
+        true
+    }
+
+    /**
      * Begins the release: the all-off report goes out last, then the writer is done. Safe to call
      * twice.
      */
@@ -315,6 +368,8 @@ class OutputWriter(
         val finalDue = closing && !finalPlanned
         return when {
             dirty.isNotEmpty() || finalDue -> planChange(now, sinceSendMs)
+            rawPending.isNotEmpty() -> planRaw(now, sinceSendMs)
+            allOffPending -> planAllOffOnce(now, sinceSendMs)
             closing -> Plan.Done
             else -> planResend(now, sinceSendMs)
         }
@@ -371,14 +426,51 @@ class OutputWriter(
         )
     }
 
+    /** One queued raw bit, once the minimum gap has passed like every other send. */
+    private fun planRaw(now: Long, sinceSendMs: Long): Plan {
+        if (sinceSendMs < Limits.OUTPUT_INTERVAL_MS_MIN) {
+            return Plan.Wait(Limits.OUTPUT_INTERVAL_MS_MIN - sinceSendMs)
+        }
+        lastSendMs = now
+        val raw = rawPending.removeFirst()
+        return Plan.Send(
+            buildRawOutput(raw.flagByte, raw.flagBit, raw.valueByte, raw.value),
+            emptySet(),
+            isFinal = false,
+            rumble = null,
+            raw = raw,
+        )
+    }
+
+    /** The back-to-safe all-off, once the gap has passed; not final, so a miss is retried. */
+    private fun planAllOffOnce(now: Long, sinceSendMs: Long): Plan {
+        if (sinceSendMs < Limits.OUTPUT_INTERVAL_MS_MIN) {
+            return Plan.Wait(Limits.OUTPUT_INTERVAL_MS_MIN - sinceSendMs)
+        }
+        lastSendMs = now
+        allOffPending = false
+        return Plan.Send(
+            allOffReport(),
+            RELEASE_FIELDS,
+            isFinal = false,
+            rumble = MotorLevels.OFF,
+        )
+    }
+
     private fun deliver(job: Plan.Send) {
         check(job.report.size == Limits.USB_OUTPUT_REPORT_BYTES) {
             "output report is ${job.report.size} bytes"
         }
-        val ok = sink.send(job.report)
+        val takenBytes = sink.send(job.report)
+        // only the whole report counts as taken; the retry below depends on it
+        val ok = takenBytes == job.report.size
         // tracing must never get in the way of the pad
         boundary("send observer", log) {
-            observer.sent(job.report, job.fields, ok, job.isFinal, job.isResend)
+            observer.sent(
+                job.report,
+                job.fields,
+                SendOutcome(takenBytes, job.isFinal, job.isResend, job.raw),
+            )
         }
         lock.withLock {
             if (ok) {
@@ -389,15 +481,16 @@ class OutputWriter(
             }
             failedCount += 1
             failuresInARow += 1
-            // a failed change goes out again on the next pass; a failed final report is logged, not
-            // retried
+            lastFailedTakenBytes = takenBytes
+            // a failed change goes out again on the next pass; a failed final report is logged,
+            // not retried; a raw send is not retried — it is a probe, not held state
             if (!job.isFinal) dirty.addAll(job.fields)
         }
-        log("output report not taken (${job.fields})")
-        reportFailingOnce()
+        log("output report ${takenText(takenBytes, job.report.size)} (${job.fields})")
+        reportFailingOnce(job.report.size)
     }
 
-    private fun reportFailingOnce() {
+    private fun reportFailingOnce(reportBytes: Int) {
         val tell = lock.withLock {
             val over = failuresInARow >= AppLimits.SEND_FAILURES_IN_A_ROW_MAX && !failingReported
             if (over) failingReported = true
@@ -405,7 +498,8 @@ class OutputWriter(
         }
         if (tell) {
             onFailing(
-                "output reports failing: ${AppLimits.SEND_FAILURES_IN_A_ROW_MAX} in a row",
+                "output reports failing: ${AppLimits.SEND_FAILURES_IN_A_ROW_MAX} in a row, last " +
+                    takenText(lastFailedTakenBytes, reportBytes),
             )
         }
     }

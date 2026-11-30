@@ -41,14 +41,14 @@ class RowLinesTest {
                 report,
                 setOf(OutputField.LIGHTBAR),
                 "Lightbar(255,0,0)",
-                ok = true,
+                takenBytes = report.size,
                 isFinal = false,
                 isResend = false,
             )
         val row = UsbOutputTrace().row(send, 9L)!!
         val lines = rowLines(row)
         assertTrue(lines.headline, lines.headline.startsWith("out.lightbar"))
-        for (part in listOf("45: 00 -> ff", "P43", "sent ok")) {
+        for (part in listOf("45: 00 -> ff", "P43", "pad took 63 of 63 bytes")) {
             assertTrue(lines.location, lines.location.contains(part))
         }
     }

@@ -18,8 +18,8 @@ interface UsbLink {
     /** Waits up to [timeoutMs] for one input report. */
     fun readReport(timeoutMs: Int): ReadResult
 
-    /** True when the pad took the whole report. */
-    fun writeReport(report: ByteArray): Boolean
+    /** Bytes the pad took of the report, or `bulkTransfer`'s negative code. */
+    fun writeReport(report: ByteArray): Int
 
     /** One HID feature report (GET_REPORT), or null when the pad did not answer. */
     fun readFeature(reportId: Int, length: Int): ByteArray?
@@ -31,6 +31,20 @@ interface UsbLink {
     fun releaseInterfaces()
 
     fun close()
+}
+
+/**
+ * The one text for a send's byte count: how much of the [reportBytes]-byte report the pad took, or
+ * `bulkTransfer`'s code when it took none of it. Every row, log line and failure report in the
+ * Direct USB output path uses this and nothing else.
+ */
+fun takenText(takenBytes: Int, reportBytes: Int): String {
+    require(reportBytes in 1..Limits.USB_OUTPUT_REPORT_BYTES) { "report is $reportBytes bytes" }
+    return if (takenBytes == reportBytes) {
+        "pad took $takenBytes of $reportBytes bytes"
+    } else {
+        "NOT taken (bulkTransfer $takenBytes)"
+    }
 }
 
 /** One endpoint as the layout check needs it. */

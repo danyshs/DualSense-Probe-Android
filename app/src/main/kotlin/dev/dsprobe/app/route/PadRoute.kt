@@ -20,6 +20,17 @@ sealed interface OutputRequest {
     /** A trigger effect that the route sets back to off after [durationMs]. */
     data class Trigger(val isRight: Boolean, val effect: TriggerEffect, val durationMs: Int) :
         OutputRequest
+
+    /**
+     * One raw valid-flag bit of output report 0x02 with its one value byte (P30): the raw
+     * cards' send. Direct USB only; Android mode has no raw wire.
+     */
+    data class RawBit(val flagByte: Int, val flagBit: Int, val valueByte: Int, val value: UByte) :
+        OutputRequest
+
+    /** The standard all-off (release) report again: the raw cards' "back to safe". */
+    data object RawBackToSafe : OutputRequest
+
     data class AudioTone(val route: AudioRoute, val freqHz: Int) : OutputRequest
 }
 

@@ -18,6 +18,12 @@ object Limits {
 
     const val OUTPUT_INTERVAL_MS_MIN = 10
 
+    // the valid-flag bytes of report 0x02 (P30), and the single bits they can hold
+    val OUTPUT_FLAG_BYTES = setOf(1, 2, 39)
+    const val OUTPUT_FLAG_BIT_MIN = 0x01
+    const val OUTPUT_FLAG_BIT_MAX = 0x80
+    const val OUTPUT_VALUE_MAX = 0xff // one value byte
+
     // placeholder until a phone test shows whether the pad holds its output
     const val OUTPUT_RESEND_INTERVAL_MS = 500
     const val RUMBLE_DURATION_MS_MAX = 5_000

@@ -118,6 +118,7 @@
     <string name="group_mute_led">Mute LED</string>
     <string name="group_rumble">Rumble</string>
     <string name="group_trigger_effects">Trigger effects</string>
+    <string name="group_raw_bits">Raw output bits</string>
     <string name="try_title">Try an output</string>
     <string name="try_lightbar">Lightbar</string>
     <string name="try_red">Red</string>
@@ -147,6 +148,9 @@
     <string name="tour_tag_documented">Documented, untested</string>
     <string name="tour_tag_unknown">Unknown</string>
     <string name="tour_no_raw">Live raw value: no Direct USB report yet</string>
+    <string name="raw_byte_value">Byte %1$d: %2$d of 255 (0 is the safe value)</string>
+    <string name="raw_back_to_safe">Back to safe</string>
+    <string name="raw_needs_direct_usb">The raw wire is Direct USB only; Android mode has none.</string>
     <string name="trace_empty">No rows yet: press or move something on the pad.</string>
     <string name="trace_paused">Paused: the list is frozen, rows keep arriving.</string>
     <string name="battery_android_raw">%1$s/%2$d</string>

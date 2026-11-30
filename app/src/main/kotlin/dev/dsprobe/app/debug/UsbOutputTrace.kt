@@ -1,8 +1,11 @@
 package dev.dsprobe.app.debug
 
+import dev.dsprobe.app.route.OutputRequest
 import dev.dsprobe.app.route.Route
+import dev.dsprobe.app.route.takenText
 import dev.dsprobe.pad.Limits
 import dev.dsprobe.pad.OutputField
+import dev.dsprobe.pad.RELEASE_FIELDS
 import dev.dsprobe.pad.u8
 
 /**
@@ -47,6 +50,62 @@ val OUTPUT_FLAG_GROUPS: List<FlagGroup> = listOf(
     FlagGroup(FLAG2_BYTE, 0x04, "vibration v2", emptyList(), "P31"),
 )
 
+/**
+ * One valid-flag bit no named group covers (P41, and the unknown ones): where its one value byte
+ * sits, and the FACTS row when one exists (null: unknown, one shared card). Data, not code: the
+ * raw cards, the route and the tests read the same table.
+ */
+data class RawOutputBit(
+    val id: String,
+    val flagByte: Int,
+    val flagBit: Int,
+    val valueByte: Int,
+    val factsRow: String?,
+) {
+    /** "byte 39 (flag2) bit 0x08" — the one way a raw bit is named in text. */
+    val label: String
+        get() = "byte $flagByte (${FLAG_BYTE_NAMES.getValue(flagByte)}) bit 0x%02x".format(flagBit)
+}
+
+/*
+ * The value bytes of the null-row bits are UI choices, not FACTS claims: FACTS names no value byte
+ * for them, and each entry picks one no named group uses.
+ */
+val RAW_OUTPUT_BITS: List<RawOutputBit> = listOf(
+    RawOutputBit("flag1.08", FLAG1_BYTE, 0x08, 33, null),
+    RawOutputBit("flag1.20", FLAG1_BYTE, 0x20, 34, null),
+    RawOutputBit("flag1.40", FLAG1_BYTE, 0x40, 40, null),
+    // P41: FACTS names byte 42 as the lightbar setup
+    RawOutputBit("flag2.01", FLAG2_BYTE, 0x01, 41, null),
+    RawOutputBit("flag2.02", FLAG2_BYTE, 0x02, 42, "P41"),
+    RawOutputBit("flag2.08", FLAG2_BYTE, 0x08, 43, null),
+    RawOutputBit("flag2.10", FLAG2_BYTE, 0x10, 48, null),
+    RawOutputBit("flag2.20", FLAG2_BYTE, 0x20, 49, null),
+    RawOutputBit("flag2.40", FLAG2_BYTE, 0x40, 50, null),
+    RawOutputBit("flag2.80", FLAG2_BYTE, 0x80, 51, null),
+)
+
+/** The raw bits with no FACTS row: the shared Unknown output bits card lists these. */
+val UNKNOWN_OUTPUT_BITS: List<RawOutputBit> = RAW_OUTPUT_BITS.filter { it.factsRow == null }
+
+/** The [RawOutputBit] at [flagByte]/[flagBit], or null when the app names no such bit. */
+fun rawOutputBitOf(flagByte: Int, flagBit: Int): RawOutputBit? =
+    RAW_OUTPUT_BITS.firstOrNull { it.flagByte == flagByte && it.flagBit == flagBit }
+
+/**
+ * Every bit of [flagByte] the tables name. The completeness test fails the build on any bit
+ * neither [OUTPUT_FLAG_GROUPS] nor [RAW_OUTPUT_BITS] covers, so no flag bit can be hidden.
+ */
+fun namedFlagBits(flagByte: Int): Int {
+    val groups = OUTPUT_FLAG_GROUPS
+        .filter { it.flagByte == flagByte }
+        .fold(0) { acc, g -> acc or g.flagBit }
+    val raw = RAW_OUTPUT_BITS
+        .filter { it.flagByte == flagByte }
+        .fold(0) { acc, b -> acc or b.flagBit }
+    return groups or raw
+}
+
 private val FLAG_BYTE_NAMES = mapOf(
     FLAG0_BYTE to "flag0",
     FLAG1_BYTE to "flag1",
@@ -74,9 +133,7 @@ fun unknownFlagBits(report: ByteArray): List<String> {
     checkReport(report)
     val out = ArrayList<String>()
     for ((byteIndex, name) in FLAG_BYTE_NAMES) {
-        val groups = OUTPUT_FLAG_GROUPS.filter { it.flagByte == byteIndex }
-        val known = groups.fold(0) { acc, g -> acc or g.flagBit }
-        val unknown = report.u8(byteIndex) and known.inv()
+        val unknown = report.u8(byteIndex) and namedFlagBits(byteIndex).inv()
         if (unknown != 0) out.add("$name byte $byteIndex bits 0x%02x".format(unknown))
     }
     return out
@@ -98,6 +155,14 @@ class UsbOutputTrace {
                 }
             }
         }
+        for (bit in RAW_OUTPUT_BITS) {
+            if (report.u8(bit.flagByte) and bit.flagBit == 0) continue
+            if (report.u8(bit.valueByte) != shadow.u8(bit.valueByte)) {
+                changes.add(
+                    ByteChange(bit.valueByte, shadow.u8(bit.valueByte), report.u8(bit.valueByte)),
+                )
+            }
+        }
         check(changes.size <= Limits.USB_OUTPUT_REPORT_BYTES) { "more changes than bytes" }
         return changes
     }
@@ -113,6 +178,11 @@ class UsbOutputTrace {
                 }
             }
         }
+        for (bit in RAW_OUTPUT_BITS) {
+            if (report.u8(bit.flagByte) and bit.flagBit != 0) {
+                shadow[bit.valueByte] = report[bit.valueByte]
+            }
+        }
     }
 
     /**
@@ -121,18 +191,23 @@ class UsbOutputTrace {
      */
     fun row(send: UsbSend, timeMs: Long): TraceRow? {
         val changes = diff(send.report)
-        if (send.ok) commit(send.report)
+        // only the whole report taken moves the shadow; the byte-count text stays in takenText
+        if (send.takenBytes == send.report.size) commit(send.report)
         if (send.isResend && changes.isEmpty()) return null
-        val control = controlOfFields(send.fields, send.isFinal)
-        val result = if (send.ok) "sent ok" else "NOT taken by bulkTransfer"
+        val control = if (send.raw != null) {
+            "out.raw"
+        } else {
+            controlOfFields(send.fields, send.isFinal)
+        }
+        val taken = takenText(send.takenBytes, send.report.size)
         val detail =
             "request ${send.request}  fields ${send.fields.joinToString(
                 "+",
             )}  report 0x02 ${changesText(changes)}  " +
-                "flags ${flagsText(send.report)}  ${send.report.size} bytes $result"
+                "flags ${flagsText(send.report)}  $taken"
         val location = "report 0x02 · ${changesText(
             changes,
-        )} · flags ${flagsText(send.report)} · ${send.report.size} bytes · $result"
+        )} · flags ${flagsText(send.report)} · $taken"
         return TraceRow(
             timeMs,
             Route.DIRECT_USB,
@@ -144,14 +219,15 @@ class UsbOutputTrace {
     }
 }
 
-/** One output send as the writer saw it. */
+/** One output send as the writer saw it: [takenBytes] is what `bulkTransfer` returned. */
 class UsbSend(
     val report: ByteArray,
     val fields: Set<OutputField>,
     val request: String,
-    val ok: Boolean,
+    val takenBytes: Int,
     val isFinal: Boolean,
     val isResend: Boolean,
+    val raw: OutputRequest.RawBit? = null,
 )
 
 private fun changesText(changes: List<ByteChange>): String = if (changes.isEmpty()) {
@@ -167,8 +243,12 @@ private fun flagsText(report: ByteArray): String {
             it.flagByte,
         )}) bit 0x%02x ${it.label} [${it.factsRow}]".format(it.flagBit)
     }
+    // a raw bit names itself the same way so its row says which bit went out
+    val raw = RAW_OUTPUT_BITS.filter { report.u8(it.flagByte) and it.flagBit != 0 }.map {
+        "${it.label} [${it.factsRow ?: "no FACTS row"}]"
+    }
     val unknown = unknownFlagBits(report)
-    return (parts + unknown.map { "UNKNOWN $it" }).joinToString("; ").ifEmpty { "none" }
+    return (parts + raw + unknown.map { "UNKNOWN $it" }).joinToString("; ").ifEmpty { "none" }
 }
 
 /**
@@ -176,7 +256,7 @@ private fun flagsText(report: ByteArray): String {
  * "out.multi".
  */
 fun controlOfFields(fields: Set<OutputField>, isFinal: Boolean): String {
-    if (isFinal) return "out.release"
+    if (isFinal || fields == RELEASE_FIELDS) return "out.release"
     if (fields.size != 1) return "out.multi"
     return when (fields.single()) {
         OutputField.RUMBLE, OutputField.RUMBLE_BOTH_MODES -> "out.rumble"

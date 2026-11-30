@@ -154,4 +154,36 @@ class OutputBuilderTest {
             assertEquals(2, r[0].toInt())
         }
     }
+
+    @Test fun aRawReportCarriesOnlyItsOneBitAndItsOneValue() {
+        val r = buildRawOutput(39, 0x02, 42, 0x10u)
+        assertEquals(Limits.USB_OUTPUT_REPORT_BYTES, r.size)
+        assertEquals(2, r[0].toInt())
+        assertEquals(0x02, r[39].toInt() and 0xff)
+        assertEquals(0x10, r[42].toInt() and 0xff)
+        val others = r.copyOf().also {
+            it[0] = 0
+            it[39] = 0
+            it[42] = 0
+        }
+        assertEquals(
+            "nothing but the id, the bit and the value",
+            0,
+            others.sumOf { it.toInt() and 0xff },
+        )
+        assertEquals(0, r[1].toInt() and 0xff)
+        val flag1 = buildRawOutput(2, 0x40, 40, 0xffu)
+        assertEquals(0x40, flag1[2].toInt() and 0xff)
+        assertEquals(0xff, flag1[40].toInt() and 0xff)
+    }
+
+    @Test fun rawReportsRefuseEveryBadShape() {
+        assertThrows(IllegalArgumentException::class.java) { buildRawOutput(3, 0x02, 42, 0u) }
+        assertThrows(IllegalArgumentException::class.java) { buildRawOutput(39, 0x03, 42, 0u) }
+        assertThrows(IllegalArgumentException::class.java) { buildRawOutput(39, 0x00, 42, 0u) }
+        assertThrows(IllegalArgumentException::class.java) { buildRawOutput(39, 0x100, 42, 0u) }
+        assertThrows(IllegalArgumentException::class.java) { buildRawOutput(39, 0x02, 0, 1u) }
+        assertThrows(IllegalArgumentException::class.java) { buildRawOutput(39, 0x02, 39, 1u) }
+        assertThrows(IllegalArgumentException::class.java) { buildRawOutput(39, 0x02, 63, 1u) }
+    }
 }

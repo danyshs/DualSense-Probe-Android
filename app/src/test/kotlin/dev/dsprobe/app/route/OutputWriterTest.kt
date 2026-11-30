@@ -8,6 +8,7 @@ import dev.dsprobe.pad.OutputState
 import dev.dsprobe.pad.Rgb
 import dev.dsprobe.pad.TriggerEffect
 import dev.dsprobe.pad.allOff
+import dev.dsprobe.pad.buildRawOutput
 import dev.dsprobe.pad.buildUsbOutput
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -24,10 +25,17 @@ private class Rig {
     val sent = ArrayList<ByteArray>()
     var accept = true
     val failing = ArrayList<String>()
-    val writer = OutputWriter({
-        sent.add(it.copyOf())
-        accept
-    }, { now }, { failing.add(it) }, {})
+    val logged = ArrayList<String>()
+    val writer = OutputWriter(
+        {
+            sent.add(it.copyOf())
+            // bulkTransfer's shape: the whole report taken, or its negative code
+            if (accept) it.size else -1
+        },
+        { now },
+        { failing.add(it) },
+        { logged.add(it) },
+    )
 
     /** Passes until the writer is done, a clock tick of the minimum gap between them. */
     fun drain() {
@@ -36,6 +44,14 @@ private class Rig {
             now += Limits.OUTPUT_INTERVAL_MS_MIN
         }
         error("writer still going after $PASSES_MAX passes")
+    }
+
+    /** Passes with the clock far past the resend interval, so anything held would go out. */
+    fun drainResends(times: Int) {
+        repeat(times) {
+            writer.pumpOnce()
+            now += Limits.OUTPUT_RESEND_INTERVAL_MS
+        }
     }
 }
 
@@ -231,5 +247,78 @@ class OutputWriterTest {
         val last = rig.sent.last()
         assertArrayEquals(w.allOffReport(), last)
         assertTrue((11..32).all { last[it].toInt() == 0 })
+    }
+
+    @Test fun aRawBitGoesOutAsItsOneReportAndNothingIsResentAfterIt() {
+        w.sendRawBit(OutputRequest.RawBit(39, 0x02, 42, 0x7fu))
+        assertEquals(0L, w.pumpOnce())
+        assertArrayEquals(
+            "the report is rebuildRawOutput's, byte for byte",
+            buildRawOutput(39, 0x02, 42, 0x7fu),
+            rig.sent[0],
+        )
+        assertEquals("only the one bit and its value", 0x02, rig.sent[0][39].toInt() and 0xff)
+        assertEquals(0x7f, rig.sent[0][42].toInt() and 0xff)
+        rig.drainResends(3)
+        assertEquals("a raw send is a probe, not held state: no resend", 1, rig.sent.size)
+    }
+
+    @Test fun theRawQueueIsBoundedAndExtraTapsAreCounted() {
+        val req = OutputRequest.RawBit(2, 0x08, 33, 1u)
+        repeat(AppLimits.RAW_SENDS_PENDING_MAX) { assertTrue(w.sendRawBit(req)) }
+        assertFalse(w.sendRawBit(req))
+        assertFalse(w.sendRawBit(req))
+        assertEquals(2L, w.rawDroppedCount)
+        // drain() can't be used on a live writer: with the queue empty it plans a resend wait,
+        // which is a non-null return. One pump per queued send empties the queue instead.
+        repeat(AppLimits.RAW_SENDS_PENDING_MAX) {
+            assertEquals("a raw send goes out", 0L, w.pumpOnce())
+            rig.now += Limits.OUTPUT_INTERVAL_MS_MIN
+        }
+        assertEquals(AppLimits.RAW_SENDS_PENDING_MAX, rig.sent.size)
+    }
+
+    @Test fun backToSafeSendsTheStandardAllOffAndEndsEveryResend() {
+        w.change(OutputField.LIGHTBAR) { it.copy(lightbar = red) }
+        w.pumpOnce()
+        assertTrue(w.backToSafe())
+        rig.drainResends(3)
+        assertArrayEquals(TestFixtures.allOffGolden, rig.sent.last())
+        assertEquals(2, rig.sent.size)
+        rig.drainResends(5)
+        assertEquals("no resend can bring the old lightbar value back", 2, rig.sent.size)
+    }
+
+    @Test fun aFailedRawSendIsNotRetried() {
+        rig.accept = false
+        w.sendRawBit(OutputRequest.RawBit(39, 0x02, 42, 9u))
+        w.pumpOnce()
+        assertEquals(1, rig.sent.size)
+        rig.accept = true
+        rig.now += Limits.OUTPUT_RESEND_INTERVAL_MS
+        w.pumpOnce()
+        assertEquals("the raw send is a probe, not held state: no retry", 1, rig.sent.size)
+    }
+
+    @Test fun theFailureLogSaysHowManyBytesThePadTook() {
+        rig.accept = false
+        w.change(OutputField.LIGHTBAR) { it.copy(lightbar = red) }
+        repeat(AppLimits.SEND_FAILURES_IN_A_ROW_MAX + 1) {
+            w.pumpOnce()
+            rig.now += Limits.OUTPUT_INTERVAL_MS_MIN
+        }
+        assertEquals(
+            "every failure says the bulkTransfer code, in the one wording",
+            "output report NOT taken (bulkTransfer -1) (" +
+                setOf(OutputField.LIGHTBAR) + ")",
+            rig.logged.last(),
+        )
+        assertTrue(rig.failing.single().endsWith("last NOT taken (bulkTransfer -1)"))
+    }
+
+    @Test fun aRawBitAfterTheFinishIsDroppedAndCounted() {
+        w.finish()
+        assertFalse(w.sendRawBit(OutputRequest.RawBit(39, 0x02, 42, 1u)))
+        assertEquals(1L, w.droppedAfterCloseCount)
     }
 }

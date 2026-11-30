@@ -52,6 +52,10 @@ private const val CONTROL_TRIGGERS_ROWS = 2
 private const val CONTROL_ALL_OFF_ROWS = 5
 private const val CONTROL_MIC_ROWS = 3
 private const val CONTROL_AUDIO_ROWS = 2
+// the raw cards' control rows: value text, slider, Try it / Back to safe; the unknown bits add
+// one row of bit chips
+private const val CONTROL_LIGHTBAR_FADE_ROWS = 3
+private const val CONTROL_RAW_BITS_ROWS = 6
 
 private fun controlRows(kind: TryKind): Int = when (kind) {
     TryKind.LIGHTBAR -> CONTROL_LIGHTBAR_ROWS
@@ -60,6 +64,8 @@ private fun controlRows(kind: TryKind): Int = when (kind) {
     TryKind.RUMBLE -> CONTROL_RUMBLE_ROWS
     TryKind.TRIGGERS -> CONTROL_TRIGGERS_ROWS
     TryKind.ALL_OFF -> CONTROL_ALL_OFF_ROWS
+    TryKind.LIGHTBAR_FADE -> CONTROL_LIGHTBAR_FADE_ROWS
+    TryKind.RAW_BITS -> CONTROL_RAW_BITS_ROWS
     TryKind.MIC -> CONTROL_MIC_ROWS
     TryKind.SPEAKER, TryKind.HEADPHONES -> CONTROL_AUDIO_ROWS
 }

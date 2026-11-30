@@ -20,7 +20,7 @@ private class Clock {
     val sent = ArrayList<ByteArray>()
     val writer = OutputWriter({
         sent.add(it.copyOf())
-        true
+        it.size
     }, { now }, {}, {})
 
     fun golden(name: String) = TestFixtures.bytes("golden/$name.hex")

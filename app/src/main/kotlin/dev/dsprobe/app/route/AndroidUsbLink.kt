@@ -57,7 +57,8 @@ class AndroidUsbLink(
         return ReadResult.Report(buffer.array().copyOf(buffer.position()))
     }
 
-    override fun writeReport(report: ByteArray): Boolean {
+    // P7: bulkTransfer's return is the byte count, or its negative error code
+    override fun writeReport(report: ByteArray): Int {
         check(report.size == Limits.USB_OUTPUT_REPORT_BYTES) {
             "output report is ${report.size} bytes"
         }
@@ -66,8 +67,7 @@ class AndroidUsbLink(
             report,
             report.size,
             AppLimits.OUTPUT_WRITE_TIMEOUT_MS,
-        ) ==
-            report.size
+        )
     }
 
     override fun readFeature(reportId: Int, length: Int): ByteArray? {

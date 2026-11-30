@@ -6,7 +6,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-private const val CARD_COUNT = 33
+private const val CARD_COUNT = 35
 
 // card id to a phrase of the fact that moved onto it
 private val MOVED: List<Pair<String, String>> = listOf(
@@ -38,6 +38,9 @@ class AndroidCardsTest {
     @Test fun noTwoCardsShareAListenedControlAFieldAnOutputFieldOrAnAndroidApi() {
         for ((i, a) in cards.withIndex()) {
             for (b in cards.drop(i + 1)) {
+                // the two raw cards share "out.raw" on purpose: every raw send's row names its
+                // bit, and both cards must react to raw rows
+                if (a.kind == CardKind.RAW_OUTPUT && b.kind == CardKind.RAW_OUTPUT) continue
                 val listens = a.listens.flatMap { x -> b.listens.filter { overlap(x, it) } }
                 assertTrue("${a.id} and ${b.id} both listen to $listens", listens.isEmpty())
                 val fields = a.fields.map { it.id }.intersect(b.fields.map { it.id }.toSet())
@@ -70,7 +73,7 @@ class AndroidCardsTest {
     @Test fun thereIsNoStandaloneAndroidCardAndTheCountMatches() {
         assertTrue(cards.none { it.id.startsWith("android.") })
         val expected = inputGroupCards().size + rangeCards().size + outputCards().size +
-            audioCards().size + 1
+            audioCards().size + rawOutputCards().size + 1
         assertEquals(expected, cards.size)
         assertEquals(CARD_COUNT, cards.size)
     }

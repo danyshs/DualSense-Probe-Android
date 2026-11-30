@@ -359,6 +359,10 @@ class AndroidRoute(
                     "Android has no API for adaptive triggers",
                 )
 
+                is OutputRequest.RawBit, is OutputRequest.RawBackToSafe -> ApiAnswer.Failed(
+                    "Android mode has no raw wire",
+                )
+
                 is OutputRequest.AudioTone -> ApiAnswer.Failed(
                     "Android lists no audio output for the pad",
                 )

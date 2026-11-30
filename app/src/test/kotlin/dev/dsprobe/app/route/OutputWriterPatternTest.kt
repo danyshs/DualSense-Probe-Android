@@ -21,7 +21,7 @@ private class PatternRig {
     val writer = OutputWriter({
         sentAt.add(now)
         sent.add(it.copyOf())
-        true
+        it.size
     }, { now }, {}, {})
 
     fun golden(name: String) = TestFixtures.bytes("golden/$name.hex")

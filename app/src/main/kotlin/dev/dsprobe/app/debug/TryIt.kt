@@ -21,6 +21,8 @@ enum class TryKind {
     RUMBLE,
     TRIGGERS,
     ALL_OFF,
+    LIGHTBAR_FADE,
+    RAW_BITS,
     MIC,
     SPEAKER,
     HEADPHONES,
@@ -64,11 +66,18 @@ fun choicesOf(kind: TryKind): List<TryChoice> = TryChoice.entries.filter { it.ki
 /** The Android mode row that locks a kind of Try it, null where none does. */
 fun featureOf(kind: TryKind): Feature? = when (kind) {
     TryKind.LIGHTBAR -> Feature.LIGHTBAR
+
     TryKind.PLAYER_LEDS -> Feature.PLAYER_LEDS
+
     TryKind.MUTE_LED -> Feature.MUTE_LED
+
     TryKind.RUMBLE -> Feature.RUMBLE
+
     TryKind.TRIGGERS -> Feature.ADAPTIVE_TRIGGERS
-    TryKind.ALL_OFF, TryKind.MIC, TryKind.SPEAKER, TryKind.HEADPHONES -> null
+
+    TryKind.ALL_OFF, TryKind.LIGHTBAR_FADE, TryKind.RAW_BITS, TryKind.MIC, TryKind.SPEAKER,
+    TryKind.HEADPHONES,
+    -> null
 }
 
 private val WHITE = Rgb(255u, 255u, 255u)

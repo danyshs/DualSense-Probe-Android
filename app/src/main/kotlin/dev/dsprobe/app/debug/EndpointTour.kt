@@ -2,6 +2,7 @@ package dev.dsprobe.app.debug
 
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import dev.dsprobe.app.AppLimits
 import dev.dsprobe.pad.toHex
@@ -31,13 +32,19 @@ private class Entry(val card: EndpointCard) {
 }
 
 /**
- * Walks [cards] one at a time and never moves by itself: only [next] and [back] change the card.
+ * Walks the cards one at a time and never moves by itself: only [next] and [back] change the card.
  * While a
  * card is open it collects the trace rows of the controls it listens to ([observe]); a match marks
  * the card
  * seen and nothing more. Compose state, so the screen redraws on every change. Main thread only.
+ *
+ * [allCards] is the full deck; [cards] is what the pager shows, because the raw-wire cards exist
+ * only on Direct USB ([noteRawWire]). Answers are keyed by card id, so an answer survives the
+ * deck being filtered and re-shown.
  */
-class EndpointTour(val cards: List<EndpointCard>) {
+class EndpointTour(val allCards: List<EndpointCard>) {
+    var cards: List<EndpointCard> by mutableStateOf(allCards)
+        private set
     private var position by mutableIntStateOf(NOT_STARTED)
     private var version by mutableIntStateOf(0)
     private val entries = LinkedHashMap<String, Entry>()
@@ -94,6 +101,18 @@ class EndpointTour(val cards: List<EndpointCard>) {
     /** The connection live while the open card is shown; the log carries the last one noted. */
     fun noteConnection(connection: Connection) {
         entryOf(current)?.connection = connection
+    }
+
+    /**
+     * Whether the tour can show its raw-wire cards: only Direct USB has one. Hiding re-clamps the
+     * open position; an answer already recorded keeps its card id and comes back with the deck.
+     */
+    fun noteRawWire(present: Boolean) {
+        val shown = if (present) allCards else allCards.filter { it.kind != CardKind.RAW_OUTPUT }
+        if (shown == cards) return
+        cards = shown
+        position = position.coerceIn(NOT_STARTED, cards.size)
+        version += 1
     }
 
     fun start() {
@@ -173,7 +192,9 @@ class EndpointTour(val cards: List<EndpointCard>) {
         val card = current
         if (card != null && card.id !in entries) entries[card.id] = Entry(card)
         version += 1
-        check(entries.size <= cards.size) { "more entries than cards" }
+        // entries can outlive a filtered deck (an answer on a hidden raw card), so the full deck is
+        // the bound
+        check(entries.size <= allCards.size) { "more entries than cards" }
     }
 
     private fun entryOf(card: EndpointCard?): Entry? = card?.let { entries[it.id] }

@@ -137,6 +137,49 @@ fun outputCards(): List<EndpointCard> {
     return cards
 }
 
+/**
+ * The raw valid-flag cards (Direct USB only; the tour hides them in Android mode). P41 gets its
+ * own card; the bits no FACTS row covers share one Unknown card. Their sends go out byte-for-byte,
+ * so their rows all listen to "out.raw".
+ */
+fun rawOutputCards(): List<EndpointCard> = listOf(
+    EndpointCard(
+        id = "out.lightbar_setup",
+        kind = CardKind.RAW_OUTPUT,
+        title = "Lightbar fade (byte 42)",
+        where = listOf("$OUTPUT_REPORT · byte 42 · flag byte 39 (flag2) bit 0x02"),
+        guess = cardText(
+            "The lightbar's setup byte.",
+            listOf("Byte 42 with flag 2 bit 1 set; FACTS P41 says bit 1 fades the light out."),
+            "Pick a value for byte 42 and send it; 0 is the safe value. Watch the light strip.",
+        ),
+        factsRow = "P41",
+        confidence = confidenceOfRows(listOf("P41")),
+        tryIt = TryIt.Action(TryKind.LIGHTBAR_FADE),
+        listens = listOf("out.raw"),
+    ),
+    EndpointCard(
+        id = "out.raw_bits",
+        kind = CardKind.RAW_OUTPUT,
+        title = "Unknown output bits",
+        where = UNKNOWN_OUTPUT_BITS.map {
+            "$OUTPUT_REPORT · ${it.label} · value byte ${it.valueByte}"
+        },
+        guess = cardText(
+            "Nobody has decoded these output flag bits.",
+            UNKNOWN_OUTPUT_BITS.map {
+                "Byte ${it.valueByte} rides ${it.label}; no FACTS row says what either does."
+            },
+            "Pick one bit, give its value byte a number (0 is the safe value) and send it. " +
+                "Back to safe resends the standard all-off report.",
+        ),
+        factsRow = null,
+        confidence = Confidence.UNKNOWN,
+        tryIt = TryIt.Action(TryKind.RAW_BITS),
+        listens = listOf("out.raw"),
+    ),
+)
+
 private class AudioText(val title: String, val what: String, val ends: String, val move: String)
 
 private fun audioCard(

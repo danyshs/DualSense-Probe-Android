@@ -36,6 +36,9 @@ object AppLimits {
     const val RELEASE_JOIN_TIMEOUT_MS = 500L
     const val CRASH_RECORD_BYTES_MAX = 64_000
     const val SEND_FAILURES_IN_A_ROW_MAX = 5
+
+    // taps can outpace the writer's 10 ms minimum send gap; extra taps are counted and dropped
+    const val RAW_SENDS_PENDING_MAX = 4
     const val REJECTED_REPORTS_LOGGED_MAX = 20
 
     const val ROUTE_TRACE_ROWS_MAX = 500

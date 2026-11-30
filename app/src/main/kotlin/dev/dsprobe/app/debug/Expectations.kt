@@ -154,6 +154,14 @@ private val OUTPUT_EXPECTATIONS: Map<String, ConnectionExpectations> = mapOf(
             "P35",
         ),
     ),
+    "out.lightbar_setup" to row(
+        exp(
+            "The report is taken; FACTS P41 says bit 1 of byte 42 fades the light out, not yet " +
+                "measured.",
+            "P41",
+        ),
+    ),
+    "out.raw_bits" to row(NOT_MEASURED),
 )
 
 private val AUDIO_EXPECTATIONS: Map<String, ConnectionExpectations> = mapOf(

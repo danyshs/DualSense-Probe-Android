@@ -29,9 +29,9 @@ private class ScriptLink(private val script: List<ReadResult>) : UsbLink {
         return ReadResult.Timeout
     }
 
-    override fun writeReport(report: ByteArray): Boolean {
+    override fun writeReport(report: ByteArray): Int {
         writes.add(report.copyOf())
-        return true
+        return report.size
     }
 
     override fun readFeature(reportId: Int, length: Int): ByteArray? = null
@@ -72,7 +72,11 @@ class DirectUsbTraceTest {
         waitFor("the lightbar row") { collected.any { it.control == "out.lightbar" } }
         val event = collected.first { it.control == "out.lightbar" }
         val text = checkNotNull(event.described)
-        for (part in listOf("request Lightbar(rgb ff0000)", "bytes 45: 00 -> ff", "sent ok")) {
+        for (part in listOf(
+            "request Lightbar(rgb ff0000)",
+            "bytes 45: 00 -> ff",
+            "pad took 63 of 63 bytes",
+        )) {
             assertTrue(text, text.contains(part))
         }
         assertTrue(text, text.contains("[P43]"))
@@ -82,6 +86,22 @@ class DirectUsbTraceTest {
             checkNotNull(event.raw).toList(),
         )
         assertEquals(63, event.raw.size)
+    }
+
+    @Test fun aRawSendNamesItsBitAndItsTakenBytesOnOneRow() {
+        feed.subscribe()
+        open()
+        assertEquals(ApiAnswer.Ok, route!!.send(OutputRequest.RawBit(39, 0x02, 42, 0x10u)))
+        waitFor("the raw row") { collected.any { it.control == "out.raw" } }
+        val text = checkNotNull(collected.first { it.control == "out.raw" }.described)
+        for (part in listOf(
+            "request RawBit(byte 39 bit 0x02, byte 42 = 10)",
+            "bytes 42: 00 -> 10",
+            "byte 39 (flag2) bit 0x02 [P41]",
+            "pad took 63 of 63 bytes",
+        )) {
+            assertTrue(text, text.contains(part))
+        }
     }
 
     @Test fun theSecondColourListsOldToNewAgainstWhatThePadWasToldNotAgainstZero() {

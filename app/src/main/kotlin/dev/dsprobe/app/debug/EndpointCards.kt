@@ -9,7 +9,7 @@ import dev.dsprobe.app.route.androidSourceOf
 enum class Confidence { PROVEN, DOCUMENTED, UNKNOWN }
 
 /** Which family of endpoints a card belongs to. */
-enum class CardKind { INPUT_FIELD, INPUT_RANGE, OUTPUT, FEATURE, AUDIO }
+enum class CardKind { INPUT_FIELD, INPUT_RANGE, OUTPUT, RAW_OUTPUT, FEATURE, AUDIO }
 
 /**
  * One thing a card covers: an INPUT_MAP id, an `out.<field>` id, or the card's own id. [label] is
@@ -78,8 +78,8 @@ val ROW_CONFIDENCE: Map<String, Confidence> = mapOf(
     "P18" to Confidence.DOCUMENTED, "P19" to Confidence.DOCUMENTED,
     "P31" to Confidence.PROVEN, "P35" to Confidence.PROVEN, "P36" to Confidence.PROVEN,
     "P37" to Confidence.PROVEN,
-    "P39" to Confidence.PROVEN, "P42" to Confidence.PROVEN, "P43" to Confidence.PROVEN,
-    "P44" to Confidence.PROVEN,
+    "P39" to Confidence.PROVEN, "P41" to Confidence.DOCUMENTED, "P42" to Confidence.PROVEN,
+    "P43" to Confidence.PROVEN, "P44" to Confidence.PROVEN,
     "P45" to Confidence.PROVEN, "P51" to Confidence.PROVEN, "P61" to Confidence.PROVEN,
     "P62" to Confidence.PROVEN,
     "P71" to Confidence.PROVEN, "P72" to Confidence.DOCUMENTED, "P73" to Confidence.DOCUMENTED,
@@ -136,15 +136,16 @@ fun locationLines(
 }
 
 /**
- * Every endpoint the guided test visits, in order: input controls, free report bytes, outputs,
- * audio, firmware. Android's own facts ride on the cards they belong to.
- * Bounded by [AppLimits.TOUR_CARDS_MAX].
+ * Every endpoint the guided test visits, in order: input controls, free report bytes, outputs, raw
+ * output bits (Direct USB only), audio, firmware. Android's own facts ride on the cards they belong
+ * to. Bounded by [AppLimits.TOUR_CARDS_MAX].
  */
 fun buildEndpointCards(): List<EndpointCard> {
     val cards = ArrayList<EndpointCard>()
     cards.addAll(inputGroupCards())
     cards.addAll(rangeCards())
     cards.addAll(outputCards())
+    cards.addAll(rawOutputCards())
     cards.addAll(audioCards())
     cards.add(FIRMWARE_CARD)
     check(cards.size <= AppLimits.TOUR_CARDS_MAX) { "more cards than the limit: ${cards.size}" }

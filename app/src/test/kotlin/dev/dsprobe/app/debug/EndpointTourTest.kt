@@ -83,4 +83,33 @@ class EndpointTourTest {
         assertEquals(1, tour.seenNow.size)
         assertEquals(card.id, tour.current?.id)
     }
+
+    @Test fun withoutARawWireTheTourSkipsTheRawCardsAndKeepsTheirAnswers() {
+        val tour = EndpointTour(buildEndpointCards())
+        val rawIds = tour.allCards.filter { it.kind == CardKind.RAW_OUTPUT }.map { it.id }
+        assertEquals(listOf("out.lightbar_setup", "out.raw_bits"), rawIds)
+        assertTrue("the full deck shows them at first", tour.cards.containsAll(tour.allCards))
+        tour.noteRawWire(present = false)
+        assertEquals(
+            "no raw card is shown without the wire",
+            emptyList<String>(),
+            tour.cards.filter { it.kind == CardKind.RAW_OUTPUT }.map { it.id },
+        )
+        assertEquals(tour.allCards.size - 2, tour.cards.size)
+        // an answer recorded while the wire was up survives the deck shrinking
+        tour.noteRawWire(present = true)
+        tour.start()
+        while (tour.current?.kind != CardKind.RAW_OUTPUT) tour.next()
+        tour.answer(Verdict.WORKS, "it faded")
+        tour.noteRawWire(present = false)
+        tour.noteRawWire(present = true)
+        assertEquals(
+            "answers keep a slot per card, null until answered",
+            listOf(Verdict.WORKS),
+            tour.answers.map { it.verdict }.filterNotNull(),
+        )
+        // a raw card open when the wire goes is clamped, never left dangling
+        tour.noteRawWire(present = false)
+        assertTrue(tour.index in 0..tour.cards.size)
+    }
 }

@@ -24,9 +24,9 @@ private class WriteLink(private val firmware: ByteArray?) : UsbLink {
         return ReadResult.Timeout
     }
 
-    override fun writeReport(report: ByteArray): Boolean {
+    override fun writeReport(report: ByteArray): Int {
         writes.add(report.copyOf())
-        return true
+        return report.size
     }
 
     override fun readFeature(reportId: Int, length: Int): ByteArray? = firmware

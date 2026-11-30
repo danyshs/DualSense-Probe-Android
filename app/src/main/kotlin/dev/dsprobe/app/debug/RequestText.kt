@@ -24,6 +24,13 @@ fun requestText(req: OutputRequest): String = when (req) {
         "Trigger($side, $effect, ${req.durationMs} ms)"
     }
 
+    is OutputRequest.RawBit -> {
+        "RawBit(byte ${req.flagByte} bit 0x%02x, byte ${req.valueByte} = ${hex(req.value)})"
+            .format(req.flagBit)
+    }
+
+    is OutputRequest.RawBackToSafe -> "RawBackToSafe()"
+
     is OutputRequest.AudioTone -> "AudioTone(${req.route}, ${req.freqHz} Hz)"
 }
 
@@ -39,6 +46,10 @@ fun requestControl(req: OutputRequest): String = when (req) {
     is OutputRequest.SetMuteLed -> "out.led.mute"
 
     is OutputRequest.Trigger -> if (req.isRight) "out.trigger.r2" else "out.trigger.l2"
+
+    is OutputRequest.RawBit -> "out.raw"
+
+    is OutputRequest.RawBackToSafe -> "out.release"
 
     is OutputRequest.AudioTone -> "out.audio.tone"
 }

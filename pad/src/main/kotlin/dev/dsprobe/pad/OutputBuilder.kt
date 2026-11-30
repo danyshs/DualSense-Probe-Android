@@ -161,3 +161,26 @@ fun buildUsbOutput(state: OutputState, changed: Set<OutputField>): ByteArray {
     check(out[0].toInt() == REPORT_ID_OUTPUT) { "output report id" }
     return out
 }
+
+/**
+ * Report 0x02 with exactly one valid-flag bit set and its one value byte (P30: a field applies only
+ * when its flag bit is set). The raw-bit cards' wire form; nothing else in the report is touched.
+ */
+fun buildRawOutput(flagByte: Int, flagBit: Int, valueByte: Int, value: UByte): ByteArray {
+    require(flagByte in Limits.OUTPUT_FLAG_BYTES) { "flag byte $flagByte" }
+    require(
+        flagBit in Limits.OUTPUT_FLAG_BIT_MIN..Limits.OUTPUT_FLAG_BIT_MAX &&
+            flagBit.countOneBits() == 1,
+    ) { "flag bit 0x%02x is not one bit".format(flagBit) }
+    require(
+        valueByte in 1 until Limits.USB_OUTPUT_REPORT_BYTES &&
+            valueByte !in Limits.OUTPUT_FLAG_BYTES,
+    ) { "value byte $valueByte" }
+    val out = ByteArray(Limits.USB_OUTPUT_REPORT_BYTES)
+    out[0] = REPORT_ID_OUTPUT.toByte()
+    out.setBits(flagByte, flagBit)
+    out[valueByte] = value.toByte()
+    check(out.size == Limits.USB_OUTPUT_REPORT_BYTES) { "output size ${out.size}" }
+    check(out[0].toInt() == REPORT_ID_OUTPUT) { "output report id" }
+    return out
+}

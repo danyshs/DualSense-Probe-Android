@@ -347,6 +347,29 @@ class OutputController(
     }
 
     /**
+     * One raw valid-flag bit with its one value byte (the raw cards' Try it). The route refuses it
+     * anywhere but Direct USB; the value is clamped to one byte.
+     */
+    fun sendRawBit(flagByte: Int, flagBit: Int, valueByte: Int, value: Int) {
+        val answer =
+            send(
+                OutputRequest.RawBit(
+                    flagByte,
+                    flagBit,
+                    valueByte,
+                    value.coerceIn(0, Limits.OUTPUT_VALUE_MAX).toUByte(),
+                ),
+            )
+        mutable.value = mutable.value.copy(lastAnswer = answer)
+    }
+
+    /** The raw cards' "Back to safe": the standard all-off report again. */
+    fun backToSafe() {
+        val answer = send(OutputRequest.RawBackToSafe)
+        mutable.value = mutable.value.copy(lastAnswer = answer)
+    }
+
+    /**
      * The user's yes or no to "Did it change?": logged next to what Android answered, then the
      * question goes away.
      */

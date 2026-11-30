@@ -7,6 +7,7 @@ import dev.dsprobe.pad.Limits
 import dev.dsprobe.pad.MuteLed
 import dev.dsprobe.pad.Rgb
 import dev.dsprobe.pad.TriggerEffect
+import dev.dsprobe.pad.buildRawOutput
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -29,9 +30,9 @@ private class RecordingLink(private val firmware: ByteArray?) : UsbLink {
         return ReadResult.Timeout
     }
 
-    override fun writeReport(report: ByteArray): Boolean {
+    override fun writeReport(report: ByteArray): Int {
         writes.add(report.copyOf())
-        return true
+        return report.size
     }
 
     override fun readFeature(reportId: Int, length: Int): ByteArray? = firmware
@@ -257,6 +258,26 @@ class DirectUsbOutputsTest {
         route!!.release()
         assertTrue(route!!.send(OutputRequest.Lightbar(rgb("ff0000"))) is ApiAnswer.Failed)
         assertTrue(route!!.send(OutputRequest.Rumble(HALF, HALF, 100)) is ApiAnswer.Failed)
+    }
+
+    @Test fun aRawBitGoesOutAsItsOneReportAndBackToSafeFollowsWithTheAllOff() {
+        open(null)
+        val r = route!!
+        assertEquals(ApiAnswer.Ok, r.send(OutputRequest.RawBit(39, 0x02, 42, 0x10u)))
+        waitForWrites(1)
+        assertArrayEquals(buildRawOutput(39, 0x02, 42, 0x10u), link.writes[0])
+        assertEquals(ApiAnswer.Ok, r.send(OutputRequest.RawBackToSafe))
+        waitForWrites(2)
+        assertArrayEquals(TestFixtures.bytes("golden/release-all-off.hex"), link.writes[1])
+    }
+
+    @Test fun aRawBitTheTableDoesNotNameIsOurBugAndIsRefusedLoudly() {
+        open(null)
+        assertThrows(IllegalStateException::class.java) {
+            route!!.send(OutputRequest.RawBit(1, 0x01, 3, 1u))
+        }
+        Thread.sleep(3 * IDLE_READ_MS)
+        assertEquals("no invented flag reached the wire", 0, link.writes.size)
     }
 
     @Test fun aMaskPastFiveBitsIsOurBugAndIsRefusedLoudly() {

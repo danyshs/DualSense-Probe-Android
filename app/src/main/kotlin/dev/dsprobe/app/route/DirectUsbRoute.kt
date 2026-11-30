@@ -3,6 +3,7 @@ package dev.dsprobe.app.route
 import dev.dsprobe.app.AppLimits
 import dev.dsprobe.app.debug.UsbOutputTrace
 import dev.dsprobe.app.debug.UsbSend
+import dev.dsprobe.app.debug.rawOutputBitOf
 import dev.dsprobe.app.debug.requestText
 import dev.dsprobe.app.live.EventFeed
 import dev.dsprobe.app.live.FeedEvent
@@ -171,20 +172,24 @@ class DirectUsbRoute(
 
     // on the writer thread, after every send: the shadow always moves, the feed only hears of it
     // while subscribed
-    private fun traceSend(
-        report: ByteArray,
-        fields: Set<OutputField>,
-        ok: Boolean,
-        isFinal: Boolean,
-        isResend: Boolean,
-    ) {
-        val request = fields.joinToString(" + ") {
-            requestByField[it]
-                ?: "none (a timed step or refresh)"
-        }
+    private fun traceSend(report: ByteArray, fields: Set<OutputField>, outcome: SendOutcome) {
+        val raw = outcome.raw
+        val request = raw?.let { requestText(it) }
+            ?: fields.joinToString(" + ") {
+                requestByField[it]
+                    ?: "none (a timed step or refresh)"
+            }
         val row =
             outputTrace.row(
-                UsbSend(report, fields, request, ok, isFinal, isResend),
+                UsbSend(
+                    report,
+                    fields,
+                    request,
+                    outcome.takenBytes,
+                    outcome.isFinal,
+                    outcome.isResend,
+                    raw,
+                ),
                 System.nanoTime() / NANOS_PER_MS,
             )
                 ?: return
@@ -215,6 +220,9 @@ class DirectUsbRoute(
                 if (req.isRight) OutputField.RIGHT_TRIGGER else OutputField.LEFT_TRIGGER
 
             is OutputRequest.SetRumbleMode, is OutputRequest.AudioTone -> return
+
+            // a raw send belongs to no field, so no control name is remembered for it
+            is OutputRequest.RawBit, is OutputRequest.RawBackToSafe -> return
         }
         requestByField[field] = requestText(req)
     }
@@ -258,7 +266,11 @@ class DirectUsbRoute(
         if (linkReleased.get()) return
         readerStop.set(true)
         writer.halt()
-        boundary("emergency all-off", log) { link.writeReport(writer.allOffReport()) }
+        boundary("emergency all-off", log) {
+            val allOff = writer.allOffReport()
+            val takenBytes = link.writeReport(allOff)
+            log("emergency all-off: " + takenText(takenBytes, allOff.size))
+        }
         releaseLinkOnce()
     }
 
@@ -292,6 +304,16 @@ class DirectUsbRoute(
             }
 
             is OutputRequest.Trigger -> writer.setTrigger(req.isRight, req.effect, req.durationMs)
+
+            // only a bit the app's table names goes out, so no invented flag reaches the wire
+            is OutputRequest.RawBit -> {
+                checkNotNull(rawOutputBitOf(req.flagByte, req.flagBit)) {
+                    "no raw output bit at byte ${req.flagByte} bit 0x%02x".format(req.flagBit)
+                }
+                writer.sendRawBit(req)
+            }
+
+            is OutputRequest.RawBackToSafe -> writer.backToSafe()
 
             is OutputRequest.AudioTone -> return ApiAnswer.Failed("audio is not built yet")
         }

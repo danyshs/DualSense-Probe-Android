@@ -249,6 +249,10 @@ fun TryPanel(card: EndpointCard, env: TryEnv, onTried: () -> Unit, onMore: () ->
 
                 TryKind.ALL_OFF -> EverythingOffPanel(env, onTried)
 
+                TryKind.LIGHTBAR_FADE -> LightbarFadeTry(env, onTried)
+
+                TryKind.RAW_BITS -> RawBitsTry(env, onTried)
+
                 else -> OutputTry(tryIt.kind, tryIt.choices, env, onTried)
             }
         }

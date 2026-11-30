@@ -44,12 +44,12 @@ private class FakeLink(private val script: List<ReadResult>) : UsbLink {
         return ReadResult.Timeout
     }
 
-    override fun writeReport(report: ByteArray): Boolean {
+    override fun writeReport(report: ByteArray): Int {
         if (Thread.currentThread().name.endsWith("writer")) writerThread = Thread.currentThread()
         Thread.sleep(writeDelayMs)
         writes.add(report.copyOf())
         events.add("write")
-        return true
+        return report.size
     }
 
     /** What a feature read answers; null is a pad that doesn't. */
