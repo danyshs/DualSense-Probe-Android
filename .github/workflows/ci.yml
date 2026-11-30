@@ -29,13 +29,17 @@ jobs:
           distribution: temurin
           java-version: "17"
       - name: Install ktlint and detekt
+        # everything lands in $RUNNER_TEMP: /usr/local and /opt are root-owned on
+        # ubuntu-latest and curl fails there with a write error
         run: |
-          curl -fsSLo /usr/local/lib/ktlint.jar https://repo1.maven.org/maven2/com/pinterest/ktlint/ktlint-cli/1.8.0/ktlint-cli-1.8.0-all.jar
-          printf '#!/bin/sh\nexec java -jar /usr/local/lib/ktlint.jar "$@"\n' > /usr/local/bin/ktlint
-          chmod +x /usr/local/bin/ktlint
-          curl -fsSLo /tmp/detekt.zip https://github.com/detekt/detekt/releases/download/v1.23.8/detekt-cli-1.23.8.zip
-          unzip -q /tmp/detekt.zip -d /opt
-          echo "/opt/detekt-cli-1.23.8/bin" >> "$GITHUB_PATH"
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -fsSLo "$RUNNER_TEMP/bin/ktlint.jar" https://repo1.maven.org/maven2/com/pinterest/ktlint/ktlint-cli/1.8.0/ktlint-cli-1.8.0-all.jar
+          printf '#!/bin/sh\nexec java -jar "$RUNNER_TEMP/bin/ktlint.jar" "$@"\n' > "$RUNNER_TEMP/bin/ktlint"
+          chmod +x "$RUNNER_TEMP/bin/ktlint"
+          curl -fsSLo "$RUNNER_TEMP/detekt.zip" https://github.com/detekt/detekt/releases/download/v1.23.8/detekt-cli-1.23.8.zip
+          unzip -q "$RUNNER_TEMP/detekt.zip" -d "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/detekt-cli-1.23.8/bin" >> "$GITHUB_PATH"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       - name: Lint
         run: ./lint.sh
       - name: Unit tests
