@@ -1,0 +1,41 @@
+name: check
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    # the same gate as lint.sh locally: ktlint + detekt, then the JVM unit tests
+    # (instrumented tests need a pad attached, so they stay manual)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      ANDROID_HOME: /usr/local/lib/android/sdk
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Install ktlint and detekt
+        run: |
+          curl -fsSLo /usr/local/bin/ktlint https://repo1.maven.org/maven2/com/pinterest/ktlint/ktlint-cli/1.8.0/ktlint-cli-1.8.0-all.jar
+          chmod +x /usr/local/bin/ktlint
+          curl -fsSLo /tmp/detekt.zip https://github.com/detekt/detekt/releases/download/v1.23.8/detekt-cli-1.23.8.zip
+          unzip -q /tmp/detekt.zip -d /opt
+          ln -s /opt/detekt-cli-1.23.8/bin/detekt /usr/local/bin/detekt
+      - name: Lint
+        run: ./lint.sh
+      - name: Unit tests
+        run: ./gradlew --no-daemon :app:testDebugUnitTest :pad:test
