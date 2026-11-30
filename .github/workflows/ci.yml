@@ -30,11 +30,12 @@ jobs:
           java-version: "17"
       - name: Install ktlint and detekt
         run: |
-          curl -fsSLo /usr/local/bin/ktlint https://repo1.maven.org/maven2/com/pinterest/ktlint/ktlint-cli/1.8.0/ktlint-cli-1.8.0-all.jar
+          curl -fsSLo /usr/local/lib/ktlint.jar https://repo1.maven.org/maven2/com/pinterest/ktlint/ktlint-cli/1.8.0/ktlint-cli-1.8.0-all.jar
+          printf '#!/bin/sh\nexec java -jar /usr/local/lib/ktlint.jar "$@"\n' > /usr/local/bin/ktlint
           chmod +x /usr/local/bin/ktlint
           curl -fsSLo /tmp/detekt.zip https://github.com/detekt/detekt/releases/download/v1.23.8/detekt-cli-1.23.8.zip
           unzip -q /tmp/detekt.zip -d /opt
-          ln -s /opt/detekt-cli-1.23.8/bin/detekt /usr/local/bin/detekt
+          echo "/opt/detekt-cli-1.23.8/bin" >> "$GITHUB_PATH"
       - name: Lint
         run: ./lint.sh
       - name: Unit tests
