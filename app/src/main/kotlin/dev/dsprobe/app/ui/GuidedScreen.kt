@@ -66,7 +66,6 @@ import dev.dsprobe.app.audio.AndroidTone
 import dev.dsprobe.app.audio.DirectAudio
 import dev.dsprobe.app.debug.Confidence
 import dev.dsprobe.app.debug.Connection
-import dev.dsprobe.app.debug.connectionOf
 import dev.dsprobe.app.debug.DebugRunner
 import dev.dsprobe.app.debug.EndpointCard
 import dev.dsprobe.app.debug.EndpointTour

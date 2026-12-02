@@ -52,6 +52,7 @@ private const val CONTROL_TRIGGERS_ROWS = 2
 private const val CONTROL_ALL_OFF_ROWS = 5
 private const val CONTROL_MIC_ROWS = 3
 private const val CONTROL_AUDIO_ROWS = 2
+
 // the raw cards' control rows: value text, slider, Try it / Back to safe; the unknown bits add
 // one row of bit chips
 private const val CONTROL_LIGHTBAR_FADE_ROWS = 3
@@ -59,14 +60,23 @@ private const val CONTROL_RAW_BITS_ROWS = 6
 
 private fun controlRows(kind: TryKind): Int = when (kind) {
     TryKind.LIGHTBAR -> CONTROL_LIGHTBAR_ROWS
+
     TryKind.PLAYER_LEDS -> CONTROL_PLAYER_LEDS_ROWS
+
     TryKind.MUTE_LED -> CONTROL_MUTE_LED_ROWS
+
     TryKind.RUMBLE -> CONTROL_RUMBLE_ROWS
+
     TryKind.TRIGGERS -> CONTROL_TRIGGERS_ROWS
+
     TryKind.ALL_OFF -> CONTROL_ALL_OFF_ROWS
+
     TryKind.LIGHTBAR_FADE -> CONTROL_LIGHTBAR_FADE_ROWS
+
     TryKind.RAW_BITS -> CONTROL_RAW_BITS_ROWS
+
     TryKind.MIC -> CONTROL_MIC_ROWS
+
     // haptics plays like a tone: the button, then one status line
     TryKind.SPEAKER, TryKind.HEADPHONES, TryKind.HAPTICS -> CONTROL_AUDIO_ROWS
 }
@@ -90,13 +100,7 @@ fun mainAreaOf(card: EndpointCard): MainArea {
  */
 fun mainTextOf(card: EndpointCard, connection: Connection): List<String> {
     val expected =
-<<<<<<< HEAD:app/src/main/kotlin/dev/dsprobe/app/debug/MainArea.kt
         if (connection == Connection.NONE) {
-=======
-        if (connection ==
-            Connection.NONE
-        ) {
->>>>>>> 75b5660 (Stream and record USB audio through native isochronous transfers):app/src/main/kotlin/dev/dsprobe/app/debug/GuidedLayout.kt
             emptyList()
         } else {
             listOf(expectationOn(card.id, connection).text)
