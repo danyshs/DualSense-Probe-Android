@@ -1,6 +1,6 @@
 # DualSense-Probe-Android
 
-A `joy.cpl` for the PS5 DualSense on Android. Press anything and watch it light up, fire every output by hand, and see **exactly which features Android passes through and which only work if an app talks to the controller itself.**
+A `joy.cpl` for the PS5 DualSense on Android. Press anything and watch it light up, fire every output by hand, and see exactly which features Android passes through and which only work if an app talks to the controller itself.
 
 ![status](https://img.shields.io/badge/status-work_in_progress-orange) ![android](https://img.shields.io/badge/Android-12%2B-3ddc84) ![kotlin](https://img.shields.io/badge/Kotlin-Compose-7f52ff) ![licence](https://img.shields.io/badge/licence-MIT-blue)
 
@@ -53,7 +53,7 @@ Tested on a Pixel 11 Pro XL, Android 17 (`CD1A.261005.003`).
 | Speaker, headphone out, HD haptics | ❌ | ❌ | ✅ |
 | Microphone | ✅ | ❌ | ✅ |
 
-## Found along the way: Android can't light the controller over USB
+## Why Android drops USB lightbar and battery calls
 
 Over USB, `requestLights()` and `getBatteryState()` return normally and do nothing. Bluetooth works; Direct USB works. The cause is an SELinux denial:
 
