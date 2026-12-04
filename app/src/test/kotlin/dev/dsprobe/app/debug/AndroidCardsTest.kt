@@ -6,7 +6,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-private const val CARD_COUNT = 35
+private const val CARD_COUNT = 37
 
 // card id to a phrase of the fact that moved onto it
 private val MOVED: List<Pair<String, String>> = listOf(

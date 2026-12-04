@@ -74,8 +74,8 @@ class DirectAudioTest {
 
     private fun audio(
         link: UsbLink,
-        out: IsoOutCall = IsoOutCall { _, _, _ -> 0 },
-        inCall: IsoInCall = IsoInCall { _, _, _ -> 0 },
+        out: IsoOutCall = IsoOutCall { _, _, _, _ -> 0 },
+        inCall: IsoInCall = IsoInCall { _, _, _, _ -> 0 },
         stop: () -> Unit = {},
         writer: OutputWriter? = null,
         // one sink per run: a shared one lets one run's terminal state end another run's wait
@@ -123,19 +123,23 @@ class DirectAudioTest {
 
     @Test fun aBadIsoArgumentNeverReachesUsbfs() {
         val good = 192 * 100
-        checkIsoCall(7, ISO_OUT_PORT, good) // a 100 ms run is fine
+        checkIsoCall(7, ISO_OUT_PORT, good, ISO_SLOT_SOLO) // a 100 ms run is fine
+        checkIsoCall(7, ISO_OUT_PORT, good, ISO_SLOT_DUPLEX_OUT) // the second slot is legal too
         // the boundary itself: exactly the cap passes, in whole packets
-        checkIsoCall(9, ISO_OUT_PORT, 192 * Limits.AUDIO_TEST_DURATION_MS_MAX)
+        checkIsoCall(9, ISO_OUT_PORT, 192 * Limits.AUDIO_TEST_DURATION_MS_MAX, ISO_SLOT_SOLO)
         val badCalls = listOf<() -> Unit>(
-            { checkIsoCall(0, ISO_OUT_PORT, good) }, // no fd
-            { checkIsoCall(7, ISO_OUT_PORT, 0) }, // no samples
-            { checkIsoCall(7, ISO_OUT_PORT, 191 * 100 + 1) }, // not whole packets
+            { checkIsoCall(0, ISO_OUT_PORT, good, ISO_SLOT_SOLO) }, // no fd
+            { checkIsoCall(7, ISO_OUT_PORT, 0, ISO_SLOT_SOLO) }, // no samples
+            { checkIsoCall(7, ISO_OUT_PORT, 191 * 100 + 1, ISO_SLOT_SOLO) }, // not whole packets
+            // a slot the engine has no stop flag for
+            { checkIsoCall(7, ISO_OUT_PORT, good, ISO_SLOTS) },
             // 10001 packets: one whole packet over the duration cap
             {
                 checkIsoCall(
                     7,
                     ISO_OUT_PORT,
                     192 * (Limits.AUDIO_TEST_DURATION_MS_MAX + 1),
+                    ISO_SLOT_SOLO,
                 )
             },
         )
@@ -192,9 +196,9 @@ class DirectAudioTest {
 
     @Test fun aStreamRunClaimsRoutesStreamsThenReleasesInThatOrder() {
         val link = FakePadLink(fd = 7)
-        val out = IsoOutCall { fd, endpoint, pcm ->
+        val out = IsoOutCall { fd, endpoint, pcm, slot ->
             // into the link's list, so claim/stream/release are ONE order across both fakes
-            link.events.add("out fd=$fd ep=0x%02x samples=${pcm.size}".format(endpoint))
+            link.events.add("out fd=$fd ep=0x%02x samples=${pcm.size} slot=$slot".format(endpoint))
             val expected = pcm.size / ISO_OUT_PORT.samplesPerPacket()
             expected - 10
         }
@@ -202,7 +206,11 @@ class DirectAudioTest {
         a.start(DirectAudioKind.SPEAKER)
         val terminal = runToEnd(a)
         assertEquals(
-            listOf("claim 1 alt 1", "out fd=7 ep=0x01 samples=192000", "release 1"),
+            listOf(
+                "claim 1 alt 1",
+                "out fd=7 ep=0x01 samples=192000 slot=$ISO_SLOT_SOLO",
+                "release 1",
+            ),
             link.events,
         )
         val done = terminal as DirectAudioState.Done
@@ -216,7 +224,7 @@ class DirectAudioTest {
         var nativeCalls = 0
         val a = audio(
             link,
-            out = IsoOutCall { _, _, _ ->
+            out = IsoOutCall { _, _, _, _ ->
                 nativeCalls += 1
                 0
             },
@@ -233,9 +241,10 @@ class DirectAudioTest {
     @Test fun theMicRecordsInChunksWithALiveLevelAndHonestCounts() {
         val link = FakePadLink(fd = 9)
         val chunk = ShortArray(9600) { if (it % 2 == 0) 16384 else -16384 }
-        val inCall = IsoInCall { fd, endpoint, out ->
+        val inCall = IsoInCall { fd, endpoint, out, slot ->
             assertEquals(9, fd)
             assertEquals(0x82, endpoint)
+            assertEquals(ISO_SLOT_SOLO, slot)
             System.arraycopy(chunk, 0, out, 0, out.size)
             100
         }
@@ -255,7 +264,7 @@ class DirectAudioTest {
 
     @Test fun aUsbfsErrorFailsTheMicRunAndStillReleasesTheClaim() {
         val link = FakePadLink(fd = 9)
-        val a = audio(link, inCall = IsoInCall { _, _, _ -> -5 })
+        val a = audio(link, inCall = IsoInCall { _, _, _, _ -> -5 })
         a.start(DirectAudioKind.MIC)
         val terminal = runToEnd(a)
         val failed = terminal as DirectAudioState.Failed
@@ -268,7 +277,7 @@ class DirectAudioTest {
         val entered = CountDownLatch(1)
         val nativeGo = CountDownLatch(1)
         val order = CopyOnWriteArrayList<String>()
-        val out = IsoOutCall { _, _, _ ->
+        val out = IsoOutCall { _, _, _, _ ->
             entered.countDown()
             check(nativeGo.await(WAIT_MS_MAX, TimeUnit.MILLISECONDS))
             order.add("native returned")
@@ -296,7 +305,7 @@ class DirectAudioTest {
         val entered = CountDownLatch(1)
         val nativeGo = CountDownLatch(1)
         var calls = 0
-        val out = IsoOutCall { _, _, _ ->
+        val out = IsoOutCall { _, _, _, _ ->
             calls += 1
             entered.countDown()
             check(nativeGo.await(WAIT_MS_MAX, TimeUnit.MILLISECONDS))
@@ -359,9 +368,17 @@ class DirectAudioTest {
     @Test fun theGuidedAudioCardsAllFireAndNoneSaysNotBuilt() {
         val cards = buildEndpointCards().filter { it.kind == dev.dsprobe.app.debug.CardKind.AUDIO }
         assertEquals(
-            setOf(TryKind.MIC, TryKind.SPEAKER, TryKind.HEADPHONES, TryKind.HAPTICS),
+            setOf(
+                TryKind.MIC,
+                TryKind.SPEAKER,
+                TryKind.HEADPHONES,
+                TryKind.HAPTICS,
+                TryKind.CLAIM_UNDER_RECORD,
+                TryKind.FULL_DUPLEX,
+            ),
             cards.map { (it.tryIt as TryIt.Action).kind }.toSet(),
         )
+        assertTrue("every audio card is its own kind", cards.size == 6)
         val texts = buildEndpointCards().joinToString(" ") { it.guess }
         assertTrue("no card still waits on a later step", !texts.contains("not built yet"))
         assertTrue(ANDROID_NO_HAPTICS, ANDROID_NO_HAPTICS.contains("P44"))

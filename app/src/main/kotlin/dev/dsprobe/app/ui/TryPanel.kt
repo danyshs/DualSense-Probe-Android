@@ -19,7 +19,11 @@ import androidx.compose.ui.unit.dp
 import dev.dsprobe.app.R
 import dev.dsprobe.app.audio.AndroidMic
 import dev.dsprobe.app.audio.AndroidTone
+import dev.dsprobe.app.audio.ClaimFlow
+import dev.dsprobe.app.audio.ClaimState
 import dev.dsprobe.app.audio.DirectAudioState
+import dev.dsprobe.app.audio.DuplexInFlow
+import dev.dsprobe.app.audio.DuplexState
 import dev.dsprobe.app.audio.MicFailure
 import dev.dsprobe.app.audio.MicState
 import dev.dsprobe.app.audio.ToneState
@@ -33,6 +37,7 @@ import dev.dsprobe.app.debug.featureOf
 import dev.dsprobe.app.debug.fireChoice
 import dev.dsprobe.app.output.OutputController
 import dev.dsprobe.app.output.OutputsShown
+import dev.dsprobe.app.pad.Transport
 import dev.dsprobe.app.route.Feature
 import dev.dsprobe.app.route.Reduction
 import dev.dsprobe.app.route.RouteState
@@ -212,7 +217,7 @@ private fun ToneStatus(state: ToneState) {
 @Composable
 private fun DirectUsbAudioTry(kind: TryKind, env: TryEnv, onTried: () -> Unit) {
     val audioKind = directAudioKindOf(kind)
-    val audio = env.directAudio
+    val audio = env.usb.solo
     if (audioKind == null || audio == null) {
         ReasonLine(stringResource(R.string.tour_no_route))
         return
@@ -281,7 +286,7 @@ private fun AudioTry(kind: TryKind, env: TryEnv, onTried: () -> Unit) {
         return
     }
     if (kind == TryKind.MIC) {
-        TryItButton(true, env.onMicTap)
+        TryItButton(true, env.taps.onMic)
         MicStatus(env.mic.state)
         // the question is asked only once the recording really started, not when the permission was
         // refused
@@ -291,6 +296,101 @@ private fun AudioTry(kind: TryKind, env: TryEnv, onTried: () -> Unit) {
     TryItButton(true) { env.tone.play(quiet = kind == TryKind.HEADPHONES) }
     ToneStatus(env.tone.state)
     LaunchedEffect(env.tone.state) { if (env.tone.state == ToneState.Playing) onTried() }
+}
+
+// Android mode on USB only: record through the mic panel and force-claim interface 3 mid-recording
+// (P4, P80); the button's wiring lives in GuidedScreen, here it is only the card's face
+@Composable
+private fun ClaimTry(env: TryEnv, onTried: () -> Unit) {
+    if (env.state !is RouteState.AndroidMode) {
+        ReasonLine(stringResource(R.string.tour_no_route))
+        return
+    }
+    if (env.state.pad.transport != Transport.USB) {
+        ReasonLine(stringResource(R.string.claim_needs_usb))
+        return
+    }
+    TryItButton(true, env.taps.onClaim)
+    MicStatus(env.mic.state)
+    ClaimStatus(env.claim.state)
+    LaunchedEffect(env.claim.state) { if (env.claim.state is ClaimState.Claimed) onTried() }
+}
+
+/** The claim card's own line, beside the mic's: what the claim is doing or what it proved. */
+@Composable
+private fun ClaimStatus(state: ClaimState) {
+    when (state) {
+        ClaimState.Idle -> Unit
+
+        is ClaimState.Claimed -> {
+            val seconds = ((state.msLeft + MS_PER_SECOND - 1) / MS_PER_SECOND).toInt()
+            ReasonLine(stringResource(R.string.claim_holding, seconds))
+        }
+
+        is ClaimState.Done -> {
+            val lineRes = when (state.flow) {
+                ClaimFlow.FLOWED -> R.string.claim_flow_flowed
+                ClaimFlow.FLOWED_THEN_STOPPED -> R.string.claim_flow_flowed_then_stopped
+                ClaimFlow.STOPPED -> R.string.claim_flow_stopped
+                ClaimFlow.RESUMED_AFTER_RELEASE -> R.string.claim_flow_resumed
+                ClaimFlow.NONE_WHILE_CLAIMED -> R.string.claim_flow_none_while_claimed
+                ClaimFlow.NO_FRAMES -> R.string.claim_flow_no_frames
+            }
+            ReasonLine(stringResource(lineRes, state.atClaim, state.midClaim, state.afterRelease))
+            if (!state.released) ReasonLine(stringResource(R.string.claim_release_refused))
+        }
+
+        is ClaimState.Failed -> ReasonLine(
+            stringResource(R.string.usb_audio_failed, state.detail),
+        )
+    }
+}
+
+// Direct USB only: both usbfs iso streams at once, each on its own claim (P61, P62)
+@Composable
+private fun DuplexTry(env: TryEnv, onTried: () -> Unit) {
+    val duplex = env.usb.duplex
+    if (env.state !is RouteState.DirectUsb || duplex == null) {
+        ReasonLine(stringResource(R.string.tour_no_route))
+        return
+    }
+    TryItButton(true) { duplex.start() }
+    DuplexStatus(duplex.state)
+    LaunchedEffect(duplex.state) { if (duplex.state is DuplexState.Running) onTried() }
+}
+
+/** Both streams' one line: the countdown while they run, or what each direction delivered. */
+@Composable
+private fun DuplexStatus(state: DuplexState) {
+    when (state) {
+        DuplexState.Idle -> Unit
+
+        is DuplexState.Running -> {
+            val seconds = ((state.msLeft + MS_PER_SECOND - 1) / MS_PER_SECOND).toInt()
+            ReasonLine(stringResource(R.string.duplex_streaming, seconds))
+        }
+
+        is DuplexState.Done -> {
+            val lineRes = when (state.inFlow) {
+                DuplexInFlow.FLOWED -> R.string.duplex_done_flowed
+                DuplexInFlow.PARTIAL -> R.string.duplex_done_partial
+                DuplexInFlow.NONE -> R.string.duplex_done_none
+            }
+            ReasonLine(
+                stringResource(
+                    lineRes,
+                    state.inOk,
+                    state.inExpected,
+                    state.outOk,
+                    state.outExpected,
+                ),
+            )
+        }
+
+        is DuplexState.Failed -> ReasonLine(
+            stringResource(R.string.usb_audio_failed, state.detail),
+        )
+    }
 }
 
 /**
@@ -309,6 +409,10 @@ fun TryPanel(card: EndpointCard, env: TryEnv, onTried: () -> Unit, onMore: () ->
                     env,
                     onTried,
                 )
+
+                TryKind.CLAIM_UNDER_RECORD -> ClaimTry(env, onTried)
+
+                TryKind.FULL_DUPLEX -> DuplexTry(env, onTried)
 
                 TryKind.RUMBLE -> RumbleTry(env, onTried, onMore)
 

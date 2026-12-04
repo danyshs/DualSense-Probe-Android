@@ -58,6 +58,8 @@ class TryItTest {
                 TryKind.SPEAKER,
                 TryKind.HEADPHONES,
                 TryKind.HAPTICS,
+                TryKind.CLAIM_UNDER_RECORD,
+                TryKind.FULL_DUPLEX,
                 TryKind.LIGHTBAR_FADE,
                 TryKind.RAW_BITS,
             )

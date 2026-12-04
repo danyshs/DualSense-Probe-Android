@@ -79,6 +79,7 @@ val ROW_CONFIDENCE: Map<String, Confidence> = mapOf(
     "P37" to Confidence.PROVEN,
     "P39" to Confidence.PROVEN, "P41" to Confidence.DOCUMENTED, "P42" to Confidence.PROVEN,
     "P43" to Confidence.PROVEN, "P44" to Confidence.PROVEN,
+    "P4" to Confidence.PROVEN,
     "P45" to Confidence.PROVEN, "P51" to Confidence.PROVEN, "P61" to Confidence.PROVEN,
     "P62" to Confidence.PROVEN,
     "P71" to Confidence.PROVEN, "P72" to Confidence.DOCUMENTED, "P73" to Confidence.DOCUMENTED,

@@ -5,8 +5,19 @@ import dev.dsprobe.pad.Limits
 // P2: bit 7 of an endpoint address says which way it streams
 private const val ENDPOINT_DIRECTION_BIT = 0x80
 
+/** How many runs may be live at once: the solo one, plus full duplex's second stream. */
+const val ISO_SLOTS = 2
+
+/** The slot every solo run uses; full duplex's IN worker shares it. */
+const val ISO_SLOT_SOLO = 0
+
+/** Full duplex's OUT worker gets its own stop flag, so stopping one never stops the other. */
+const val ISO_SLOT_DUPLEX_OUT = 1
+
 /**
- * The usbfs iso loop in iso.c. One live call at a time (DirectAudio's worker is the only caller).
+ * The usbfs iso loop in iso.c. One live call per slot: solo runs own [ISO_SLOT_SOLO], and the
+ * raw full-duplex card runs its OUT worker on [ISO_SLOT_DUPLEX_OUT] beside it. Only the native
+ * calls live in the object, so JVM tests can read the slot constants without loading the library.
  */
 object IsoNative {
     init {
@@ -14,20 +25,20 @@ object IsoNative {
     }
 
     /**
-     * Streams [pcm] to the OUT endpoint once. Returns the packets that came back clean, or a
-     * negative errno.
+     * Streams [pcm] to the OUT endpoint once on [slot]. Returns the packets that came back clean,
+     * or a negative errno.
      */
-    external fun isoOutStart(fd: Int, endpoint: Int, pcm: ShortArray): Int
+    external fun isoOutStart(fd: Int, endpoint: Int, pcm: ShortArray, slot: Int): Int
 
     /**
-     * Records up to [out]'s whole size from the IN endpoint. Returns the packets that came back
-     * clean (the rest of [out] stays zeroed), or a negative errno.
+     * Records up to [out]'s whole size from the IN endpoint on [slot]. Returns the packets that
+     * came back clean (the rest of [out] stays zeroed), or a negative errno.
      */
-    external fun isoInRecord(fd: Int, endpoint: Int, out: ShortArray): Int
+    external fun isoInRecord(fd: Int, endpoint: Int, out: ShortArray, slot: Int): Int
 
     /**
-     * release()'s break into a running call: seen on the loop's next pass, never later than one
-     * poll interval, so every join after it is bounded.
+     * release()'s break into every running call: seen on each loop's next pass, never later than
+     * one poll interval, so every join after it is bounded.
      */
     external fun isoStop()
 }
@@ -85,8 +96,9 @@ fun portOf(kind: DirectAudioKind): IsoPort =
  * millisecond (P3) is why the packet count is also the run's milliseconds and the duration's cap
  * applies to it.
  */
-fun checkIsoCall(fd: Int, port: IsoPort, sampleCount: Int) {
+fun checkIsoCall(fd: Int, port: IsoPort, sampleCount: Int, slot: Int) {
     require(fd > 0) { "usb fd $fd" }
+    require(slot in 0 until ISO_SLOTS) { "slot $slot" }
     val packetSamples = port.samplesPerPacket()
     require(sampleCount > 0) { "no samples" }
     require(sampleCount % packetSamples == 0) { "$sampleCount samples is not whole packets" }

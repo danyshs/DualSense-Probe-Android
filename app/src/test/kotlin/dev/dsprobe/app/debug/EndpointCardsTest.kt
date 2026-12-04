@@ -190,6 +190,9 @@ class EndpointCardsTest {
                         TryKind.RAW_BITS,
                         // the haptics card plays like the tone kinds
                         TryKind.HAPTICS,
+                        // the claim and duplex cards draw their own panels too
+                        TryKind.CLAIM_UNDER_RECORD,
+                        TryKind.FULL_DUPLEX,
                     )
                 ) {
                     assertTrue(card.id, tryIt.choices.isNotEmpty())
@@ -206,6 +209,8 @@ class EndpointCardsTest {
             "out.rumble_both_modes" to TryKind.ALL_OFF, "audio.mic" to TryKind.MIC,
             "audio.speaker" to TryKind.SPEAKER, "audio.headphones" to TryKind.HEADPHONES,
             "out.lightbar_setup" to TryKind.LIGHTBAR_FADE, "out.raw_bits" to TryKind.RAW_BITS,
+            "audio.claim_under_record" to TryKind.CLAIM_UNDER_RECORD,
+            "audio.full_duplex" to TryKind.FULL_DUPLEX,
         )
         for ((id, kind) in driven) {
             val action = cards.single { it.id == id }.tryIt

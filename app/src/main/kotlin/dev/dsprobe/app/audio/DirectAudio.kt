@@ -39,12 +39,12 @@ private const val HAPTICS_CHANNELS = 0b1100
 // the mic level readout is a percentage of full scale
 private const val PERCENT_FULL = 100
 
-// P62: the proven mic-on volume
-private const val MIC_ON_VOLUME: UByte = 0x40u
+// P62: the proven mic-on volume; the duplex card streams the same one
+const val MIC_ON_VOLUME: UByte = 0x40u
 
 // there is no ack from the writer or the pad for a routing report; the honest thing is to give
 // the report time to leave before the samples move. A guess, bounded, tuned on the phone.
-private const val ROUTE_SETTLE_MS = 50L
+const val ROUTE_SETTLE_MS = 50L
 
 /** The tone one stream test plays: frequency, channels of the 4-channel stream, amplitude. */
 data class ToneSpec(val freqHz: Int, val channels: ChannelMask, val amplitude: Float)
@@ -76,18 +76,18 @@ sealed interface DirectAudioState {
 
 /** The native OUT stream, injected so JVM tests can fake a whole run without a library. */
 fun interface IsoOutCall {
-    fun start(fd: Int, endpoint: Int, pcm: ShortArray): Int
+    fun start(fd: Int, endpoint: Int, pcm: ShortArray, slot: Int): Int
 }
 
 /** The native IN record call, injected for the same reason. */
 fun interface IsoInCall {
-    fun record(fd: Int, endpoint: Int, out: ShortArray): Int
+    fun record(fd: Int, endpoint: Int, out: ShortArray, slot: Int): Int
 }
 
-/** The whole one-second tone a stream test plays (P61, P44), in the pad's 4-channel layout. */
-fun pcmFor(kind: DirectAudioKind): ShortArray {
+/** The whole tone a stream test plays (P61, P44), in the pad's 4-channel layout. */
+fun pcmFor(kind: DirectAudioKind, ms: Long = AppLimits.TONE_MS): ShortArray {
     val tone = checkNotNull(kind.tone) { "$kind plays no tone" }
-    val frames = (AppLimits.TONE_MS * Limits.AUDIO_SAMPLE_RATE_HZ / MS_PER_SECOND).toInt()
+    val frames = (ms * Limits.AUDIO_SAMPLE_RATE_HZ / MS_PER_SECOND).toInt()
     return toneFrames(tone.freqHz, tone.amplitude, tone.channels, frames)
 }
 
@@ -105,8 +105,9 @@ class DirectAudio(
     publish: ((DirectAudioState) -> Unit)? = null,
     // lambdas, not method references: the library loads only when a call really fires
     private val isoOut: IsoOutCall =
-        IsoOutCall { fd, ep, pcm -> IsoNative.isoOutStart(fd, ep, pcm) },
-    private val isoIn: IsoInCall = IsoInCall { fd, ep, out -> IsoNative.isoInRecord(fd, ep, out) },
+        IsoOutCall { fd, ep, pcm, slot -> IsoNative.isoOutStart(fd, ep, pcm, slot) },
+    private val isoIn: IsoInCall =
+        IsoInCall { fd, ep, out, slot -> IsoNative.isoInRecord(fd, ep, out, slot) },
     private val isoStop: () -> Unit = { IsoNative.isoStop() },
 ) {
     var state: DirectAudioState by mutableStateOf(DirectAudioState.Idle)
@@ -164,10 +165,10 @@ class DirectAudio(
         val pcm = pcmFor(kind)
         val fd = prepare(port, kind) ?: return
         try {
-            checkIsoCall(fd, port, pcm.size)
+            checkIsoCall(fd, port, pcm.size, ISO_SLOT_SOLO)
             val expected = pcm.size / port.samplesPerPacket()
             log("usb audio: streaming $kind, $expected packets")
-            val ok = isoOut.start(fd, port.endpointAddress, pcm)
+            val ok = isoOut.start(fd, port.endpointAddress, pcm, ISO_SLOT_SOLO)
             log("usb audio: $kind $ok of $expected packets ok")
             onState(finishedOrIdle(ok, expected, 0f, stopRequested))
         } finally {
@@ -185,7 +186,7 @@ class DirectAudio(
                     MS_PER_SECOND / Limits.AUDIO_FRAMES_PER_PACKET
                 ).toInt()
             val chunkSamples = packetsPerChunk * port.samplesPerPacket()
-            checkIsoCall(fd, port, chunkSamples)
+            checkIsoCall(fd, port, chunkSamples, ISO_SLOT_SOLO)
             val chunk = ShortArray(chunkSamples)
             val chunkCount = (AppLimits.MIC_RECORD_MS / MIC_CHUNK_MS).toInt()
             val expected = chunkCount * packetsPerChunk
@@ -193,7 +194,7 @@ class DirectAudio(
             var peak = 0f
             var done = 0
             while (!stopRequested && done < chunkCount) {
-                val packets = isoIn.record(fd, port.endpointAddress, chunk)
+                val packets = isoIn.record(fd, port.endpointAddress, chunk, ISO_SLOT_SOLO)
                 if (packets < 0) {
                     val failed = DirectAudioState.Failed("usbfs error $packets")
                     log("usb audio: mic chunk $done failed: ${failed.detail}")

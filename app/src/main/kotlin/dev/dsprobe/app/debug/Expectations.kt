@@ -180,6 +180,22 @@ private val AUDIO_EXPECTATIONS: Map<String, ConnectionExpectations> = mapOf(
     "audio.haptics" to row(
         exp("A 150 Hz buzz is felt, only while compatible rumble is off.", "P44", "P61"),
     ),
+    "audio.claim_under_record" to row(
+        NOT_MEASURED,
+        exp(
+            "Unknown until this card's first run: the mic may keep recording or stop while " +
+                "interface 3 is claimed. After the release the pad returns to Android within 1 s.",
+            "P4",
+        ),
+    ),
+    "audio.full_duplex" to row(
+        exp(
+            "Not yet measured together: each stream ran clean alone. Watch whether the mic's " +
+                "packets keep flowing through the tone.",
+            "P61",
+            "P62",
+        ),
+    ),
     "feature.0x20" to row(
         exp("Build date text in bytes 1-19; update version 0x0630 on the pad measured.", "P51"),
     ),

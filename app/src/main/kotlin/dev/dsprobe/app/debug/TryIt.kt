@@ -28,6 +28,8 @@ enum class TryKind {
     SPEAKER,
     HEADPHONES,
     HAPTICS,
+    CLAIM_UNDER_RECORD,
+    FULL_DUPLEX,
 }
 
 /** A card's Try it: something to fire, or the stated reason there is nothing to fire. */
@@ -87,7 +89,7 @@ fun featureOf(kind: TryKind): Feature? = when (kind) {
     TryKind.TRIGGERS -> Feature.ADAPTIVE_TRIGGERS
 
     TryKind.ALL_OFF, TryKind.LIGHTBAR_FADE, TryKind.RAW_BITS, TryKind.MIC, TryKind.SPEAKER,
-    TryKind.HEADPHONES, TryKind.HAPTICS,
+    TryKind.HEADPHONES, TryKind.HAPTICS, TryKind.CLAIM_UNDER_RECORD, TryKind.FULL_DUPLEX,
     -> null
 }
 

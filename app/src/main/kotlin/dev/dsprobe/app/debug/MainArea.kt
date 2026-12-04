@@ -53,6 +53,9 @@ private const val CONTROL_ALL_OFF_ROWS = 5
 private const val CONTROL_MIC_ROWS = 3
 private const val CONTROL_AUDIO_ROWS = 2
 
+// the claim card: the button, the mic's live line, its meter, and the claim's own status line
+private const val CONTROL_CLAIM_ROWS = 4
+
 // the raw cards' control rows: value text, slider, Try it / Back to safe; the unknown bits add
 // one row of bit chips
 private const val CONTROL_LIGHTBAR_FADE_ROWS = 3
@@ -77,8 +80,10 @@ private fun controlRows(kind: TryKind): Int = when (kind) {
 
     TryKind.MIC -> CONTROL_MIC_ROWS
 
-    // haptics plays like a tone: the button, then one status line
-    TryKind.SPEAKER, TryKind.HEADPHONES, TryKind.HAPTICS -> CONTROL_AUDIO_ROWS
+    // haptics plays like a tone: the button, then one status line; duplex too, for its two lines
+    TryKind.SPEAKER, TryKind.HEADPHONES, TryKind.HAPTICS, TryKind.FULL_DUPLEX -> CONTROL_AUDIO_ROWS
+
+    TryKind.CLAIM_UNDER_RECORD -> CONTROL_CLAIM_ROWS
 }
 
 /** What a card declares for its main area. */

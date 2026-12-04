@@ -34,6 +34,9 @@ enum {
     URBS_IN_FLIGHT_MAX = 8,  // Limits.ISO_URBS_IN_FLIGHT
     // P3: one packet per millisecond, so a run holds at most this many packets
     PACKETS_RUN_MAX = 10000, // Limits.AUDIO_TEST_DURATION_MS_MAX in packets
+    // how many runs may be live at once (IsoNative.ISO_SLOTS): a solo run, plus the raw
+    // full-duplex card's second stream. Slots keep one run's stop from reaching the other's loop.
+    RUN_SLOTS_MAX = 2,
     POLL_INTERVAL_MS = 10,
     STALL_TIMEOUT_MS = 1000, // Limits.ISO_STALL_TIMEOUT_MS
 };
@@ -97,11 +100,12 @@ _Static_assert(sizeof(struct urb) == 160, "usbfs URB layout");
 
 /*
  * release()'s way into a running loop: set from any thread and seen on the
- * engine's next pass, which never takes longer than one poll interval. One
- * audio worker at a time owns the flag (DirectAudio's rule), so each entry
- * clears it for its own run.
+ * engine's next pass, which never takes longer than one poll interval. A slot
+ * is scoped to one run (a solo run owns slot 0; full duplex keeps slot 1 for
+ * its OUT worker), so a starting run cannot erase another's stop, and stopping
+ * one direction never stops the other.
  */
-static volatile sig_atomic_t stop_requested = 0;
+static volatile sig_atomic_t stop_requested[RUN_SLOTS_MAX] = {0};
 
 // One run's whole life: the run record, the URBs and their packet buffers are
 // one block, freed (or deliberately not) on a single exit path.
@@ -112,6 +116,7 @@ struct run {
     int fd;
     int endpoint;
     int packet_bytes;
+    int slot; // this run's own stop flag in stop_requested
     int packets_total;
     int packets_sent;
     int in_flight;     // <= URBS_IN_FLIGHT_MAX: URBs the kernel may hold
@@ -248,7 +253,7 @@ static int engine_stream(struct run *run) {
     int idle_ms = 0;
     int failed = 0;
     while (run->packets_total - run->packets_sent > 0 && run->in_flight < URBS_IN_FLIGHT_MAX &&
-           stop_requested == 0) {
+           stop_requested[run->slot] == 0) {
         struct urb *urb = &run->urb[run->in_flight];
         if (submit_next_urb(run, urb) != 0) {
             failed = 1;
@@ -274,7 +279,7 @@ static int engine_stream(struct run *run) {
         // reap_one's contract: a 0 return means *done is the finished URB
         assert(done != NULL);
         harvest(run, done, &packets_ok);
-        if (stop_requested == 0 && run->packets_total - run->packets_sent > 0) {
+        if (stop_requested[run->slot] == 0 && run->packets_total - run->packets_sent > 0) {
             if (submit_next_urb(run, done) != 0) {
                 failed = 1;
                 break;
@@ -326,11 +331,11 @@ static jint finish(struct run *run, jint result) {
  * clean, or a negative errno.
  */
 static jint stream_or_record(JNIEnv *env, jint fd, jint endpoint, jint packet_bytes,
-                             jint samples_per_packet, int is_out, jshortArray samples) {
+                             jint samples_per_packet, jint slot, int is_out, jshortArray samples) {
     const jsize sample_count = (*env)->GetArrayLength(env, samples);
     const int direction_ok = is_out ? !endpoint_is_in(endpoint) : endpoint_is_in(endpoint);
-    if (fd <= 0 || endpoint <= 0 || !direction_ok || sample_count <= 0 ||
-        sample_count % samples_per_packet != 0 ||
+    if (fd <= 0 || endpoint <= 0 || slot < 0 || slot >= RUN_SLOTS_MAX || !direction_ok ||
+        sample_count <= 0 || sample_count % samples_per_packet != 0 ||
         sample_count / samples_per_packet > PACKETS_RUN_MAX) {
         return -EINVAL;
     }
@@ -352,8 +357,9 @@ static jint stream_or_record(JNIEnv *env, jint fd, jint endpoint, jint packet_by
         free(dst);
         return -ENOMEM;
     }
-    // one worker owns the stop flag, so each fresh run starts runnable
-    stop_requested = 0;
+    run->slot = (int)slot;
+    // each run owns its slot, so it starts runnable without erasing another run's stop
+    stop_requested[run->slot] = 0;
     const jint result = engine_stream(run);
     if (result >= 0 && dst != NULL) {
         // only what arrived is handed back; the rest of the run stays zeroed
@@ -366,22 +372,23 @@ static jint stream_or_record(JNIEnv *env, jint fd, jint endpoint, jint packet_by
 
 JNIEXPORT jint JNICALL
 Java_dev_dsprobe_app_audio_IsoNative_isoOutStart(JNIEnv *env, jclass kind, jint fd, jint endpoint,
-                                                 jshortArray pcm) {
+                                                 jshortArray pcm, jint slot) {
     (void)kind;
-    return stream_or_record(env, fd, endpoint, OUT_PACKET_BYTES, OUT_PACKET_BYTES / 2, 1, pcm);
+    return stream_or_record(env, fd, endpoint, OUT_PACKET_BYTES, OUT_PACKET_BYTES / 2, slot, 1,
+                             pcm);
 }
 
 JNIEXPORT jint JNICALL
 Java_dev_dsprobe_app_audio_IsoNative_isoInRecord(JNIEnv *env, jclass kind, jint fd, jint endpoint,
-                                                 jshortArray out) {
+                                                 jshortArray out, jint slot) {
     (void)kind;
-    return stream_or_record(env, fd, endpoint, IN_PACKET_BYTES, IN_PACKET_BYTES / 2, 0, out);
+    return stream_or_record(env, fd, endpoint, IN_PACKET_BYTES, IN_PACKET_BYTES / 2, slot, 0, out);
 }
 
-// release()'s break into a running loop; see the stop_requested comment.
+// release()'s break into every running loop, both slots; see the stop_requested comment.
 JNIEXPORT void JNICALL
 Java_dev_dsprobe_app_audio_IsoNative_isoStop(JNIEnv *env, jclass kind) {
     (void)env;
     (void)kind;
-    stop_requested = 1;
+    for (int slot = 0; slot < RUN_SLOTS_MAX; slot++) stop_requested[slot] = 1;
 }

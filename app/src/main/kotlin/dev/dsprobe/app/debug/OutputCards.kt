@@ -192,7 +192,7 @@ private fun audioCard(
     id: String,
     where: String,
     text: AudioText,
-    row: String,
+    rows: List<String>,
     tryIt: TryIt,
 ): EndpointCard = EndpointCard(
     id = id,
@@ -200,8 +200,8 @@ private fun audioCard(
     title = text.title,
     where = listOf(where),
     guess = cardText(text.what, listOf(text.ends), text.move),
-    factsRow = row,
-    confidence = confidenceOfRows(listOf(row)),
+    factsRow = factsRowText(rows),
+    confidence = confidenceOfRows(rows),
     tryIt = tryIt,
 )
 
@@ -210,7 +210,10 @@ private fun audioCard(
 const val ANDROID_NO_HAPTICS =
     "Android offers no way to play the pad's HD haptics (P44); the Direct USB route does."
 
-fun audioCards(): List<EndpointCard> = listOf(
+fun audioCards(): List<EndpointCard> = singleStreamAudioCards() + researchAudioCards()
+
+// the four proven single-direction tests, one claim at a time
+private fun singleStreamAudioCards(): List<EndpointCard> = listOf(
     audioCard(
         "audio.mic",
         "USB audio interface 2 · IN endpoint 0x82",
@@ -220,7 +223,7 @@ fun audioCards(): List<EndpointCard> = listOf(
             "Loud input clips at full scale.",
             "Tap Try it and talk or tap near the pad for 5 seconds; the level meter moves.",
         ),
-        "P62",
+        listOf("P62"),
         TryIt.Action(TryKind.MIC),
     ),
     audioCard(
@@ -232,7 +235,7 @@ fun audioCards(): List<EndpointCard> = listOf(
             "A one-second tone, loud.",
             "Tap Try it and listen to the pad.",
         ),
-        "P61",
+        listOf("P61"),
         TryIt.Action(TryKind.SPEAKER),
     ),
     audioCard(
@@ -244,7 +247,7 @@ fun audioCards(): List<EndpointCard> = listOf(
             "A one-second tone, kept quiet on purpose.",
             "Plug headphones into the pad, tap Try it and listen.",
         ),
-        "P61",
+        listOf("P61"),
         TryIt.Action(TryKind.HEADPHONES),
     ),
     audioCard(
@@ -256,8 +259,42 @@ fun audioCards(): List<EndpointCard> = listOf(
             "It plays only while compatible rumble is off.",
             "Feel the pad while it plays.",
         ),
-        "P44",
+        listOf("P44"),
         TryIt.Action(TryKind.HAPTICS),
+    ),
+)
+
+// the two research tests: what one claim does to Android's own stream, and both streams at once
+private fun researchAudioCards(): List<EndpointCard> = listOf(
+    audioCard(
+        "audio.claim_under_record",
+        "Android's mic (USB audio interface 2) · force-claim of HID interface 3",
+        AudioText(
+            "Microphone under the HID claim",
+            "While Android is recording the mic, a force-claim takes interface 3 away from the " +
+                "kernel's driver for a few seconds, then gives it back.",
+            "What the claim does to the recording is not yet measured: the frames may keep " +
+                "flowing or stop. After the release the pad returns to Android within 1 s.",
+            "Tap Try it and talk for the whole 5 seconds; the answer says whether the frames " +
+                "kept flowing through the claim.",
+        ),
+        listOf("P4", "P80"),
+        TryIt.Action(TryKind.CLAIM_UNDER_RECORD),
+    ),
+    audioCard(
+        "audio.full_duplex",
+        "USB audio interfaces 1 (OUT 0x01) and 2 (IN 0x82) at once",
+        AudioText(
+            "Raw full duplex",
+            "The speaker tone streams out on interface 1 while the mic records on interface 2, " +
+                "each on its own claim, at the same time.",
+            "Each stream ran clean on its own; together is not yet measured - the answer says " +
+                "whether the mic kept receiving through the tone.",
+            "Tap Try it, talk during the 5-second tone, then read both packet counts in the " +
+                "answer.",
+        ),
+        listOf("P61", "P62"),
+        TryIt.Action(TryKind.FULL_DUPLEX),
     ),
 )
 

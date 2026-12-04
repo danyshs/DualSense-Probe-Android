@@ -48,9 +48,10 @@ private const val CHANNELS_STEREO = 2
  * Records from the pad's microphone as Android lists it (a USB headset input) for
  * [AppLimits.MIC_RECORD_MS],
  * shows a live level and keeps nothing. One recording at a time, on its own thread. [state] is main
- * thread state.
+ * thread state. The claim-under-record card reads [MicSource] from the same recording, so its
+ * frame counter keeps this class the one home of what the mic read.
  */
-class AndroidMic(private val context: Context) {
+class AndroidMic(private val context: Context) : MicSource {
     var state: MicState by mutableStateOf(MicState.Idle)
         private set
     private val main = Handler(Looper.getMainLooper())
@@ -58,6 +59,14 @@ class AndroidMic(private val context: Context) {
     @Volatile
     private var stopRequested = false
     private var worker: Thread? = null
+
+    // the claim card's one variable: frames read since start, published from the worker
+    @Volatile
+    private var framesReadTotal = 0L
+
+    // the opened record while it lives, so MicSource can ask Android what it routed to
+    @Volatile
+    private var liveRecord: AudioRecord? = null
 
     fun hasPermission(): Boolean = context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
         PackageManager.PERMISSION_GRANTED
@@ -74,26 +83,35 @@ class AndroidMic(private val context: Context) {
     }
 
     /**
-     * Starts a recording. The caller has the permission; without it this says so on the card and
-     * records nothing.
+     * Starts a recording. False when it cannot: no permission, or no USB headset input to record
+     * from (the card says why through [state]); true when a recording runs, either just started or
+     * already alive.
      */
-    fun start() {
-        if (worker?.isAlive == true) return
+    override fun start(): Boolean {
+        if (worker?.isAlive == true) return true
         if (!hasPermission()) {
             refuse()
-            return
+            return false
         }
         val audio =
             checkNotNull(context.getSystemService(AudioManager::class.java)) { "no AudioManager" }
         val device = findInput(audio)
         if (device == null) {
             state = MicState.Failed(MicFailure.NO_DEVICE)
-            return
+            return false
         }
         stopRequested = false
+        framesReadTotal = 0
         state = MicState.Recording(0f, AppLimits.MIC_RECORD_MS)
         worker = Thread({ record(device) }, "mic-test").also { it.start() }
+        return true
     }
+
+    override fun framesRead(): Long = framesReadTotal
+
+    // P80: getRoutedDevice says what Android actually reads from; the type is all that is stable
+    // across devices, so it is what gets logged
+    override fun routedDeviceName(): String? = liveRecord?.routedDevice?.let { "type ${it.type}" }
 
     /** The user said no to the permission question: the card says why nothing was recorded. */
     fun refuse() {
@@ -165,6 +183,7 @@ class AndroidMic(private val context: Context) {
         val startMs = SystemClock.uptimeMillis()
         var peak = 0f
         var failure: Int? = null
+        liveRecord = record
         try {
             record.startRecording()
             while (!stopRequested &&
@@ -175,6 +194,7 @@ class AndroidMic(private val context: Context) {
                     failure = read
                     break
                 }
+                if (read > 0) framesReadTotal += read
                 val level = peakLevel(buffer, read)
                 peak = maxOf(peak, level)
                 val elapsedMs = SystemClock.uptimeMillis() - startMs
@@ -182,6 +202,7 @@ class AndroidMic(private val context: Context) {
                 post(MicState.Recording(level, left))
             }
         } finally {
+            liveRecord = null
             record.stop()
             record.release()
         }

@@ -2,6 +2,7 @@ package dev.dsprobe.app.route
 
 import android.content.Context
 import android.content.pm.ApplicationInfo
+import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.os.Handler
 import android.os.Looper
@@ -10,6 +11,7 @@ import android.util.Log
 import dev.dsprobe.app.AppLimits
 import dev.dsprobe.app.CrashHandler
 import dev.dsprobe.app.audio.DirectAudio
+import dev.dsprobe.app.audio.DuplexAudio
 import dev.dsprobe.app.debug.DebugHub
 import dev.dsprobe.app.debug.DebugRunner
 import dev.dsprobe.app.debug.LogFooter
@@ -158,9 +160,13 @@ class PadSession(context: Context) : RouteHost {
     private val timers = HashMap<RouteTimer, Runnable>()
     private var direct: DirectUsbRoute? = null
     private var directAudio: DirectAudio? = null
+    private var directDuplex: DuplexAudio? = null
 
     /** The Direct USB audio tests while that route is open; the guided cards fire them. */
     val usbAudio: DirectAudio? get() = directAudio
+
+    /** The raw full-duplex card, while Direct USB is open; it claims both ports itself. */
+    val usbDuplex: DuplexAudio? get() = directDuplex
     private var lastFirmware: FirmwareInfo? = null
     private var lastAnswers: AndroidAnswers? = null
     private val appContext: Context = context.applicationContext
@@ -233,6 +239,14 @@ class PadSession(context: Context) : RouteHost {
             // the audio tests ride the same claim and the same writer; they claim the streaming
             // interfaces around each run so the HID claim survives them (P2, P64)
             directAudio = DirectAudio(link, route.writer, ::logWarn)
+            // the duplex card opens its own connections to interfaces 1 and 2, one per
+            // direction, so it does not share the write claim's fd
+            val duplexDevice = checkNotNull(device) { "a link exists without a USB device" }
+            directDuplex = DuplexAudio(
+                isoClaimFactory(usbManager, duplexDevice, ::logWarn),
+                route.writer,
+                ::logWarn,
+            )
             route.start()
             lastFirmware = route.firmware
             outputs.reset()
@@ -248,14 +262,31 @@ class PadSession(context: Context) : RouteHost {
     override fun releaseDirectUsb() {
         val route = direct
         val audio = directAudio
+        val duplex = directDuplex
         direct = null
         directAudio = null
-        // the audio test stops first: its native loop must be out before the write claim joins
-        // and the fd closes, and its join is bounded by the loop's poll interval
+        directDuplex = null
+        // the audio tests stop first: their native loops must be out before the write claim
+        // joins and the fds close, and their joins are bounded by the loops' poll intervals
         if (audio != null) boundary("stop usb audio", ::logWarn) { audio.stop() }
+        if (duplex != null) boundary("stop usb duplex", ::logWarn) { duplex.stop() }
         if (route != null) boundary("release Direct USB", ::logWarn) { route.release() }
         outputs.reset()
         controller.post(RouteEvent.ReleaseFinished)
+    }
+
+    /**
+     * The claim-under-record card asks for device permission through the same [UsbPermission] the
+     * route uses - one registered receiver and one intent action, so no second instance can
+     * collide with it.
+     */
+    fun askUsbPermissionFor(device: UsbDevice, onAnswer: (Boolean) -> Unit) {
+        if (usbManager.hasPermission(device)) {
+            onAnswer(true)
+            return
+        }
+        val asked = permission.request(usbManager, device, onAnswer)
+        if (!asked) onAnswer(false)
     }
 
     override fun startTimer(timer: RouteTimer, ms: Long) {

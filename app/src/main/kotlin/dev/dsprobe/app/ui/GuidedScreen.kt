@@ -1,6 +1,8 @@
 package dev.dsprobe.app.ui
 
 import android.Manifest
+import android.hardware.usb.UsbDevice
+import android.hardware.usb.UsbManager
 import android.util.Log
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -63,7 +65,9 @@ import dev.dsprobe.app.AppLimits
 import dev.dsprobe.app.R
 import dev.dsprobe.app.audio.AndroidMic
 import dev.dsprobe.app.audio.AndroidTone
+import dev.dsprobe.app.audio.ClaimUnderRecord
 import dev.dsprobe.app.audio.DirectAudio
+import dev.dsprobe.app.audio.DuplexAudio
 import dev.dsprobe.app.debug.Confidence
 import dev.dsprobe.app.debug.Connection
 import dev.dsprobe.app.debug.DebugRunner
@@ -83,11 +87,13 @@ import dev.dsprobe.app.debug.locationLines
 import dev.dsprobe.app.debug.readoutKindOf
 import dev.dsprobe.app.debug.sheetLines
 import dev.dsprobe.app.output.OutputsShown
+import dev.dsprobe.app.pad.Transport
 import dev.dsprobe.app.route.PadSession
 import dev.dsprobe.app.route.Reduction
 import dev.dsprobe.app.route.Route
 import dev.dsprobe.app.route.RouteState
 import dev.dsprobe.app.route.boundary
+import dev.dsprobe.app.route.hidClaimFactory
 import dev.dsprobe.app.ui.theme.NumberStyle
 
 private const val TAG = "GuidedScreen"
@@ -502,7 +508,9 @@ fun GuidedScreen(
     val context = LocalContext.current
     val mic = remember(context) { AndroidMic(context.applicationContext) }
     val tone = remember(context) { AndroidTone(context.applicationContext) }
+    val claim = remember(context) { ClaimUnderRecord(log = { Log.w(TAG, it) }) }
     val micTap = rememberMicTap(mic)
+    val claimTap = rememberClaimTap(session, mic, claim, view.state)
     val shareTitle = stringResource(R.string.debug_share)
     var sheetOpen by remember { mutableStateOf(false) }
     var showAll by remember { mutableStateOf(false) }
@@ -511,7 +519,8 @@ fun GuidedScreen(
     var detailsOpen by remember(card?.id) { mutableStateOf(false) }
     // opening the screen for the first time starts the walk; coming back keeps the place
     LaunchedEffect(tour) { if (!tour.isRunning && tour.answers.isEmpty()) tour.start() }
-    StopAudioTestsOnMove(mic, tone, card, session.usbAudio)
+    val usbTry = DirectUsbTry(session.usbAudio, session.usbDuplex)
+    StopAudioTestsOnMove(mic, tone, claim, card, usbTry)
     val env = TryEnv(
         view.state,
         view.locked,
@@ -519,13 +528,12 @@ fun GuidedScreen(
         session.outputs,
         mic,
         tone,
-        micTap,
-        session.usbAudio,
+        TryTaps(micTap, claimTap),
+        usbTry,
+        claim,
     )
     val connection = connectionOf(view.state)
-    LaunchedEffect(card?.id, connection) { tour.noteConnection(connection) }
-    // the raw cards need the wire; Android mode has none, so they leave the deck
-    LaunchedEffect(connection) { tour.noteRawWire(connection == Connection.DIRECT_USB) }
+    NoteTourWiring(tour, card, connection)
     val share: () -> Unit = {
         boundary("share log", {
             Log.w(TAG, it)
@@ -565,25 +573,86 @@ fun GuidedScreen(
     }
 }
 
+// the tour's own bookkeeping as the card and the route change: what connection the card names,
+// and that the raw cards need the Direct USB wire to be drivable at all
+@Composable
+private fun NoteTourWiring(tour: EndpointTour, card: EndpointCard?, connection: Connection) {
+    LaunchedEffect(card?.id, connection) { tour.noteConnection(connection) }
+    LaunchedEffect(connection) { tour.noteRawWire(connection == Connection.DIRECT_USB) }
+}
+
+// the claim card's tap: both permissions in, then the mic starts and the claim opens beside it
+@Composable
+private fun rememberClaimTap(
+    session: PadSession,
+    mic: AndroidMic,
+    claim: ClaimUnderRecord,
+    state: RouteState,
+): () -> Unit {
+    val context = LocalContext.current
+    val usbManager = remember(context) {
+        context.applicationContext.getSystemService(UsbManager::class.java)
+    } ?: error("no UsbManager")
+    var device by remember { mutableStateOf<UsbDevice?>(null) }
+
+    fun beginClaim(pad: UsbDevice) {
+        session.askUsbPermissionFor(pad) { granted ->
+            if (!granted) {
+                claim.deny("the USB permission was refused")
+            } else if (mic.start()) {
+                claim.begin(hidClaimFactory(usbManager, pad) { Log.w(TAG, it) }, mic)
+            } else {
+                claim.deny("the microphone would not start - the mic card says why")
+            }
+        }
+    }
+
+    val micPermission =
+        rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            val pad = device
+            if (granted && pad != null) beginClaim(pad) else mic.refuse()
+        }
+    return {
+        val pad = (state as? RouteState.AndroidMode)?.pad
+        val usbPad = pad?.takeIf { it.transport == Transport.USB }?.usbDevice
+        when {
+            usbPad == null -> claim.deny("the pad is not on Android's USB route")
+
+            // the mic card's own question, first: the claim's recording needs the same permission
+            !mic.hasPermission() -> {
+                device = usbPad
+                micPermission.launch(Manifest.permission.RECORD_AUDIO)
+            }
+
+            else -> beginClaim(usbPad)
+        }
+    }
+}
+
 // every audio test stops when the card changes and when the screen goes away - the mic,
-// Android's tone, and the Direct USB worker alike, so no test outlives its card
+// Android's tone, the claim test and both Direct USB workers alike, so no test outlives its card
 @Composable
 private fun StopAudioTestsOnMove(
     mic: AndroidMic,
     tone: AndroidTone,
+    claim: ClaimUnderRecord,
     card: EndpointCard?,
-    usbAudio: DirectAudio?,
+    usb: DirectUsbTry,
 ) {
-    DisposableEffect(mic, tone) {
+    DisposableEffect(mic, tone, claim) {
         onDispose {
             mic.stop()
             tone.stop()
-            usbAudio?.stop()
+            claim.stop()
+            usb.solo?.stop()
+            usb.duplex?.stop()
         }
     }
     LaunchedEffect(card?.id) {
         mic.stop()
         tone.stop()
-        usbAudio?.stop()
+        claim.stop()
+        usb.solo?.stop()
+        usb.duplex?.stop()
     }
 }

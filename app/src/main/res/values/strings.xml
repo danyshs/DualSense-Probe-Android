@@ -309,6 +309,19 @@
     <string name="usb_tone_done">Packets out clean: %1$d of %2$d. Did you hear or feel it?</string>
     <string name="usb_mic_done">Packets recorded clean: %1$d of %2$d. Loudest level %3$d%%. Nothing was saved.</string>
     <string name="usb_audio_failed">Did not run: %1$s.</string>
+    <string name="claim_needs_usb">The pad must be on Android\'s USB route for this test; switch out of Direct USB.</string>
+    <string name="claim_holding">Holding interface 3, %1$d s left. The mic is still recording.</string>
+    <string name="claim_flow_flowed">Frames kept flowing through the claim: %1$d → %2$d → %3$d.</string>
+    <string name="claim_flow_flowed_then_stopped">Frames flowed, then stopped: %1$d → %2$d → %3$d.</string>
+    <string name="claim_flow_stopped">Frames STOPPED while interface 3 was claimed: %1$d → %2$d → %3$d.</string>
+    <string name="claim_flow_resumed">Frames stopped under the claim and came back after the release: %1$d → %2$d → %3$d.</string>
+    <string name="claim_flow_none_while_claimed">No frames until after the release: %1$d → %2$d → %3$d.</string>
+    <string name="claim_flow_no_frames">No frames were read at all; the microphone never delivered.</string>
+    <string name="claim_release_refused">The release was refused: replug the pad if USB acts dead.</string>
+    <string name="duplex_streaming">Both streams run: tone out, mic in, %1$d s left.</string>
+    <string name="duplex_done_flowed">Mic packets kept coming through the tone: in %1$d of %2$d, out %3$d of %4$d.</string>
+    <string name="duplex_done_partial">Mic packets came only partly through the tone: in %1$d of %2$d, out %3$d of %4$d.</string>
+    <string name="duplex_done_none">No mic packets came back at all: in %1$d of %2$d, out %3$d of %4$d.</string>
     <string name="led_cd_on">Player LED %1$d, lit</string>
     <string name="led_cd_off">Player LED %1$d, off</string>
 </resources>
