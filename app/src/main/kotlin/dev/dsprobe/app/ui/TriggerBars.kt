@@ -22,6 +22,15 @@ private const val PERCENT_MAX = 100
 private const val MARKER_PX = 4f
 private const val TRIGGER_COLUMN_DP = 80 // fits "255 100%" in 14 sp monospace (about 67 dp)
 
+/**
+ * The marker's top edge, or null when the bar can't fit it. Below MARKER_PX the coerceIn range
+ * would be empty and throw — the layout squeeze that crashed the live readout.
+ */
+internal fun markerTopY(heightPx: Float, peak: Float): Float? {
+    if (heightPx < MARKER_PX) return null
+    return (heightPx * (1f - peak)).coerceIn(0f, heightPx - MARKER_PX)
+}
+
 /** A filling bar with a peak marker and the 0-255 value and percentage under it. */
 @Composable
 fun TriggerBar(label: String, value: Float, peak: Peak, modifier: Modifier = Modifier) {
@@ -35,15 +44,12 @@ fun TriggerBar(label: String, value: Float, peak: Peak, modifier: Modifier = Mod
     ) {
         Text(label, color = c.textDim)
         Canvas(Modifier.width(32.dp).height(140.dp)) {
+            // degenerate size (header squeeze): no honest bar fits, nothing to draw
+            val markerY = markerTopY(size.height, peak.value) ?: return@Canvas
             drawRect(c.surfaceHigh, Offset.Zero, size)
             val fill = size.height * value
             drawRect(c.accent, Offset(0f, size.height - fill), Size(size.width, fill))
-            val markerY = size.height * (1f - peak.value)
-            drawRect(
-                c.text,
-                Offset(0f, markerY.coerceIn(0f, size.height - MARKER_PX)),
-                Size(size.width, MARKER_PX),
-            )
+            drawRect(c.text, Offset(0f, markerY), Size(size.width, MARKER_PX))
         }
         // fixed 8 chars, one line: the value can never reflow the layout
         Text(

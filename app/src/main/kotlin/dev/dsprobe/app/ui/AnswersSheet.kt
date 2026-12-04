@@ -2,7 +2,10 @@ package dev.dsprobe.app.ui
 
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -23,6 +26,9 @@ import dev.dsprobe.app.route.answerRows
 import dev.dsprobe.app.ui.theme.NumberStyle
 import kotlinx.coroutines.delay
 
+// at 1080x2404 the open sheet leaves the readout's bars standing
+private const val ANSWERS_SHEET_HEIGHT_MAX_DP = 240
+
 /**
  * "What Android reports": every raw answer, asked again once a second while it is open. One line
  * per row so nothing reflows.
@@ -39,7 +45,15 @@ fun AnswersSheet(answers: AndroidAnswers?, onRefresh: () -> Unit) {
             delay(AppLimits.ANSWERS_POLL_INTERVAL_MS)
         }
     }
-    Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            // uncapped rows starve the weight(1f) readout to 0 px (the marker crash); the rows
+            // scroll inside the cap instead
+            .heightIn(max = ANSWERS_SHEET_HEIGHT_MAX_DP.dp)
+            .verticalScroll(rememberScrollState())
+            .padding(vertical = 4.dp),
+    ) {
         if (answers == null) {
             Text(
                 stringResource(R.string.answers_none),
