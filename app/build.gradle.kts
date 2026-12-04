@@ -22,6 +22,10 @@ android {
     namespace = "dev.dsprobe.app"
     compileSdk = 35
 
+    // 16 KB pages: r28 links arm64 at max-page-size 16384, clearing the Play
+    // 16 KB compatibility complaint; probe-2's gradle pins the same version
+    ndkVersion = "28.2.13676358"
+
     defaultConfig {
         applicationId = "dev.dsprobe.app"
         minSdk = 31

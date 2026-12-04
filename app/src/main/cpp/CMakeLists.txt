@@ -12,3 +12,7 @@ target_compile_options(
     -Wall -Wextra -Werror -Wconversion -Wcast-qual -Wvla -Wswitch-enum -Wbad-function-cast
     -UNDEBUG
 )
+
+# 16 KB pages: keep the segments 16 KB-aligned even if a future NDK's default
+# regresses; the gradle file also pins NDK r28 for the same reason
+target_link_options(dsprobe_iso PRIVATE "-Wl,-z,max-page-size=16384")
