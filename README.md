@@ -53,6 +53,73 @@ Tested on a Pixel 11 Pro XL, Android 17 (`CD1A.261005.003`).
 | Speaker, headphone out, HD haptics | ❌ | ❌ | ✅ |
 | Microphone | ✅ | ❌ | ✅ |
 
+## What Android reports, verbatim
+
+The whole `InputDevice` sheet any ordinary app can query, copied row for row from the app's "What Android reports" screen in Android mode. Android builds one merged `DualSense Wireless Controller` device from the kernel's gamepad, motion and touchpad devices; the `audio` rows at the end are the system's full audio device list, not the pad's.
+
+<details>
+<summary>Android mode over USB — full sheet</summary>
+
+```text
+device DualSense Wireless Controller
+key KEYCODE_BUTTON_A (96) true
+key KEYCODE_BUTTON_B (97) true
+key KEYCODE_BUTTON_X (99) true
+key KEYCODE_BUTTON_Y (100) true
+key KEYCODE_BUTTON_L1 (102) true
+key KEYCODE_BUTTON_R1 (103) true
+key KEYCODE_BUTTON_L2 (104) true
+key KEYCODE_BUTTON_R2 (105) true
+key KEYCODE_BUTTON_THUMBL (106) true
+key KEYCODE_BUTTON_THUMBR (107) true
+key KEYCODE_BUTTON_START (108) true
+key KEYCODE_BUTTON_SELECT (109) true
+key KEYCODE_BUTTON_MODE (110) true
+axis AXIS_PRESSURE +0.00..+1.00 flat +0.00
+axis AXIS_X +0.00..+1079.00 flat +0.00
+axis AXIS_Y +0.00..+2403.00 flat +0.00
+axis AXIS_GESTURE_X_OFFSET -1.00..+1.00 flat +0.00
+axis AXIS_GESTURE_Y_OFFSET -1.00..+1.00 flat +0.00
+axis AXIS_HAT_Y -1.00..+1.00 flat +0.00
+axis AXIS_HAT_X -1.00..+1.00 flat +0.00
+axis AXIS_RTRIGGER +0.00..+1.00 flat +0.00
+axis AXIS_GAS +0.00..+1.00 flat +0.00
+axis AXIS_RZ -1.00..+1.00 flat +0.00
+axis AXIS_Z -1.00..+1.00 flat +0.00
+axis AXIS_LTRIGGER +0.00..+1.00 flat +0.00
+axis AXIS_BRAKE +0.00..+1.00 flat +0.00
+axis AXIS_Y -1.00..+1.00 flat +0.00
+axis AXIS_X -1.00..+1.00 flat +0.00
+sensor ACCELEROMETER type 1 range +4.00
+sensor GYROSCOPE type 4 range +2048.00
+vibrator ids 0, 1
+light input39:white:player-4 type 10001
+light input39:white:player-2 type 10001
+light input39:white:player-5 type 10001
+light input39:white:player-3 type 10001
+light input39:white:player-1 type 10001
+light indicator type 10001
+battery present true capacity +1.00 status 5
+audio in type 15 channels [1, 2, 3, 4] index masks [0x7, 0xf]
+audio in type 18 channels [1] index masks []
+audio in type 15 channels [1, 2, 3, 4] index masks [0x7, 0xf]
+audio in type 25 channels [2] index masks []
+audio in type 22 channels [2] index masks [0x3]
+audio in type 28 channels [2] index masks []
+audio out type 1 channels [1] index masks []
+audio out type 2 channels [2] index masks []
+audio out type 18 channels [1] index masks []
+audio out type 24 channels [1] index masks []
+```
+
+</details>
+
+Over Bluetooth the sheet is the same list except one row: the pad's microphone, `audio in type 22`, drops out — there is no way to record from the pad over Bluetooth. The battery line there reads a live 95%, discharging.
+
+Two caveats on the battery line, the one row not settled. An earlier USB repro read the battery flat (-0.01, unknown) with the SELinux denials below behind it, while this capture read 100% full with the pad charging on the cable — and the earlier repro ran with the pad's Bluetooth link off, this one with it paired. Until that difference is pinned down, the battery row above stays grey in the works-where table.
+
+That list is the ceiling for any ordinary Android game. Everything through is input: buttons, D-pad, sticks, analog triggers, motion. Nowhere in it is the mute button, the headphone jack, the speaker, the haptics, or any output beyond two vibrators and six lights.
+
 ## Why Android drops USB lightbar and battery calls
 
 Over USB, `requestLights()` and `getBatteryState()` return normally and do nothing. Bluetooth works; Direct USB works. The cause is an SELinux denial:
