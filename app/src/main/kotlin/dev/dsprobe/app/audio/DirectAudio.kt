@@ -7,7 +7,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import dev.dsprobe.app.AppLimits
 import dev.dsprobe.app.route.OutputWriter
-import dev.dsprobe.app.route.UsbLink
 import dev.dsprobe.app.route.boundary
 import dev.dsprobe.pad.AudioRoute
 import dev.dsprobe.pad.ChannelMask
@@ -94,12 +93,15 @@ fun pcmFor(kind: DirectAudioKind, ms: Long = AppLimits.TONE_MS): ShortArray {
 /**
  * The Direct USB audio tests (P61, P62, P44): speaker, headphones, haptics buzz and mic, one at a
  * time on one worker thread. Each run claims its audio interface around itself and gives it back
- * (P2, P64), so the HID claim survives it, and the [writer] speaks the routing bytes the pad
- * needs before any sample moves. [stop] breaks into a running native call within one poll
- * interval, so nothing here can outlive its own bounded join.
+ * (P2, P64), on a connection of its own: usbfs reaps completed URBs per fd, so riding the shared
+ * HID fd mixed Android's HID URBs into the iso reaps and crashed iso.c's identity assert
+ * (2026-12-04). The [writer] still speaks the routing bytes the pad needs before any sample
+ * moves - those are synchronous bulk writes on the shared connection and are safe. [stop] breaks
+ * into a running native call within one poll interval, so nothing here can outlive its own
+ * bounded join.
  */
 class DirectAudio(
-    private val link: UsbLink,
+    private val claims: IsoClaimFactory,
     private val writer: OutputWriter,
     private val log: (String) -> Unit,
     publish: ((DirectAudioState) -> Unit)? = null,
@@ -163,30 +165,30 @@ class DirectAudio(
     private fun runStream(kind: DirectAudioKind) {
         val port = portOf(kind)
         val pcm = pcmFor(kind)
-        val fd = prepare(port, kind) ?: return
+        val claim = prepare(port, kind) ?: return
         try {
-            checkIsoCall(fd, port, pcm.size, ISO_SLOT_SOLO)
+            checkIsoCall(claim.fd, port, pcm.size, ISO_SLOT_SOLO)
             val expected = pcm.size / port.samplesPerPacket()
             log("usb audio: streaming $kind, $expected packets")
-            val ok = isoOut.start(fd, port.endpointAddress, pcm, ISO_SLOT_SOLO)
+            val ok = isoOut.start(claim.fd, port.endpointAddress, pcm, ISO_SLOT_SOLO)
             log("usb audio: $kind $ok of $expected packets ok")
             onState(finishedOrIdle(ok, expected, 0f, stopRequested))
         } finally {
-            giveInterfaceBack(port)
+            giveInterfaceBack(claim)
         }
     }
 
     // one recording (P62): chunks of packets, a live level each chunk, all on the IN port
     private fun runMic() {
         val port = ISO_IN_PORT
-        val fd = prepare(port, DirectAudioKind.MIC) ?: return
+        val claim = prepare(port, DirectAudioKind.MIC) ?: return
         try {
             val packetsPerChunk = (
                 MIC_CHUNK_MS * Limits.AUDIO_SAMPLE_RATE_HZ /
                     MS_PER_SECOND / Limits.AUDIO_FRAMES_PER_PACKET
                 ).toInt()
             val chunkSamples = packetsPerChunk * port.samplesPerPacket()
-            checkIsoCall(fd, port, chunkSamples, ISO_SLOT_SOLO)
+            checkIsoCall(claim.fd, port, chunkSamples, ISO_SLOT_SOLO)
             val chunk = ShortArray(chunkSamples)
             val chunkCount = (AppLimits.MIC_RECORD_MS / MIC_CHUNK_MS).toInt()
             val expected = chunkCount * packetsPerChunk
@@ -194,7 +196,7 @@ class DirectAudio(
             var peak = 0f
             var done = 0
             while (!stopRequested && done < chunkCount) {
-                val packets = isoIn.record(fd, port.endpointAddress, chunk, ISO_SLOT_SOLO)
+                val packets = isoIn.record(claim.fd, port.endpointAddress, chunk, ISO_SLOT_SOLO)
                 if (packets < 0) {
                     val failed = DirectAudioState.Failed("usbfs error $packets")
                     log("usb audio: mic chunk $done failed: ${failed.detail}")
@@ -216,7 +218,7 @@ class DirectAudio(
             log("usb audio: mic $ok of $expected packets ok, loudest level $loudestPercent%")
             onState(finishedOrIdle(ok, expected, peak, stopRequested))
         } finally {
-            giveInterfaceBack(port)
+            giveInterfaceBack(claim)
         }
     }
 
@@ -231,11 +233,11 @@ class DirectAudio(
             DirectAudioState.Done(ok, expected - ok, peak.takeIf { it > 0f })
         }
 
-    // P2: claim the port's interface at its alt setting, speak the routing bytes the pad needs,
+    // P2: claim the port's interface on its own connection, speak the routing bytes the pad needs,
     // then give the routing report time to leave. Null posts the refusal itself.
-    private fun prepare(port: IsoPort, kind: DirectAudioKind): Int? {
-        val fd = link.claimAudio(port.interfaceId, port.altSetting)
-        if (fd == null) {
+    private fun prepare(port: IsoPort, kind: DirectAudioKind): IsoClaim? {
+        val claim = claims.claim(port)
+        if (claim == null) {
             val why = "claiming interface ${port.interfaceId} was refused"
             log("usb audio: $why")
             onState(DirectAudioState.Failed(why))
@@ -248,7 +250,7 @@ class DirectAudio(
         } catch (expected: InterruptedException) {
             Thread.currentThread().interrupt()
         }
-        return fd
+        return claim
     }
 
     /**
@@ -274,9 +276,8 @@ class DirectAudio(
         }
     }
 
-    /** P64 with the errors of the way handled: alt 0, release, and the HID claim never touched. */
-    private fun giveInterfaceBack(port: IsoPort) {
-        boundary("release audio interface", log) { link.releaseAudio(port.interfaceId) }
-        log("usb audio: released interface ${port.interfaceId}")
+    /** P64 with the errors of the way handled: the claim's own alt 0, release and close. */
+    private fun giveInterfaceBack(claim: IsoClaim) {
+        boundary("release audio claim", log) { claim.giveBack() }
     }
 }

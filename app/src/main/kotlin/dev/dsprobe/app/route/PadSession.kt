@@ -236,14 +236,17 @@ class PadSession(context: Context) : RouteHost {
         outcome.link?.let { link ->
             val route = DirectUsbRoute(link, live, feed, ::onRouteFault, ::logWarn)
             direct = route
-            // the audio tests ride the same claim and the same writer; they claim the streaming
-            // interfaces around each run so the HID claim survives them (P2, P64)
-            directAudio = DirectAudio(link, route.writer, ::logWarn)
-            // the duplex card opens its own connections to interfaces 1 and 2, one per
-            // direction, so it does not share the write claim's fd
-            val duplexDevice = checkNotNull(device) { "a link exists without a USB device" }
+            // every audio card opens its own connection to the interface it streams on, so no
+            // iso fd is the shared HID fd (usbfs reaps per fd); routing bytes still go through
+            // the route's writer on the shared connection (P2, P64)
+            val audioDevice = checkNotNull(device) { "a link exists without a USB device" }
+            directAudio = DirectAudio(
+                isoClaimFactory(usbManager, audioDevice, ::logWarn),
+                route.writer,
+                ::logWarn,
+            )
             directDuplex = DuplexAudio(
-                isoClaimFactory(usbManager, duplexDevice, ::logWarn),
+                isoClaimFactory(usbManager, audioDevice, ::logWarn),
                 route.writer,
                 ::logWarn,
             )

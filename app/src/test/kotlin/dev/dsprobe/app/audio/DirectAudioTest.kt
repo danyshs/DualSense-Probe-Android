@@ -6,7 +6,6 @@ import dev.dsprobe.app.debug.TryIt
 import dev.dsprobe.app.debug.TryKind
 import dev.dsprobe.app.debug.buildEndpointCards
 import dev.dsprobe.app.route.OutputWriter
-import dev.dsprobe.app.route.UsbLink
 import dev.dsprobe.pad.ChannelMask
 import dev.dsprobe.pad.Limits
 import org.junit.Assert.assertEquals
@@ -15,6 +14,7 @@ import org.junit.Test
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 private const val POLL_STEP_MS = 5L
 private const val WAIT_MS_MAX = 5_000L
@@ -25,36 +25,22 @@ private const val AUDIO_PATH_BYTE = 8
 private const val SPEAKER_PATH_BITS = 0x30
 
 /**
- * A pad that takes any [UsbLink] call and writes down what happened, in order. [fd] is what
- * [UsbLink.claimAudio] hands out; null means it refuses.
+ * A claim factory that writes down what each run did, in order: the claim of the port, then its
+ * give-back. [fd] is what each claim hands out; null means every claim refuses.
  */
-private class FakePadLink(private val fd: Int?) : UsbLink {
+private class FakeClaims(private val fd: Int?) : IsoClaimFactory {
     val events = CopyOnWriteArrayList<String>()
 
-    override fun readReport(timeoutMs: Int) = dev.dsprobe.app.route.ReadResult.Timeout
-
-    override fun writeReport(report: ByteArray): Int {
-        events.add("write")
-        return report.size
-    }
-
-    override fun readFeature(reportId: Int, length: Int): ByteArray? = null
-
-    override fun releaseInterfaces() {
-        events.add("release all")
-    }
-
-    override fun claimAudio(interfaceId: Int, altSetting: Int): Int? {
-        events.add("claim $interfaceId alt $altSetting")
-        return fd
-    }
-
-    override fun releaseAudio(interfaceId: Int) {
-        events.add("release $interfaceId")
-    }
-
-    override fun close() {
-        events.add("close")
+    override fun claim(port: IsoPort): IsoClaim? {
+        events.add("claim ${port.interfaceId} alt ${port.altSetting}")
+        if (fd == null) return null
+        return IsoClaim(
+            fd,
+            giveBack = {
+                events.add("release ${port.interfaceId}")
+                true
+            },
+        )
     }
 }
 
@@ -73,7 +59,7 @@ class DirectAudioTest {
     private val log = CopyOnWriteArrayList<String>()
 
     private fun audio(
-        link: UsbLink,
+        claims: IsoClaimFactory,
         out: IsoOutCall = IsoOutCall { _, _, _, _ -> 0 },
         inCall: IsoInCall = IsoInCall { _, _, _, _ -> 0 },
         stop: () -> Unit = {},
@@ -81,7 +67,7 @@ class DirectAudioTest {
         // one sink per run: a shared one lets one run's terminal state end another run's wait
         sink: MutableList<DirectAudioState> = states,
     ) = DirectAudio(
-        link,
+        claims,
         writer ?: OutputWriter({ it.size }, { 0L }, {}, { msg -> log.add(msg) }),
         { msg -> log.add(msg) },
         { next -> sink.add(next) },
@@ -195,14 +181,16 @@ class DirectAudioTest {
     }
 
     @Test fun aStreamRunClaimsRoutesStreamsThenReleasesInThatOrder() {
-        val link = FakePadLink(fd = 7)
+        val claims = FakeClaims(fd = 7)
         val out = IsoOutCall { fd, endpoint, pcm, slot ->
-            // into the link's list, so claim/stream/release are ONE order across both fakes
-            link.events.add("out fd=$fd ep=0x%02x samples=${pcm.size} slot=$slot".format(endpoint))
+            // into the claims' list, so claim/stream/release are ONE order across both fakes
+            claims.events.add(
+                "out fd=$fd ep=0x%02x samples=${pcm.size} slot=$slot".format(endpoint),
+            )
             val expected = pcm.size / ISO_OUT_PORT.samplesPerPacket()
             expected - 10
         }
-        val a = audio(link, out = out)
+        val a = audio(claims, out = out)
         a.start(DirectAudioKind.SPEAKER)
         val terminal = runToEnd(a)
         assertEquals(
@@ -211,7 +199,7 @@ class DirectAudioTest {
                 "out fd=7 ep=0x01 samples=192000 slot=$ISO_SLOT_SOLO",
                 "release 1",
             ),
-            link.events,
+            claims.events,
         )
         val done = terminal as DirectAudioState.Done
         assertEquals(990, done.packetsOk)
@@ -220,10 +208,10 @@ class DirectAudioTest {
     }
 
     @Test fun aRefusedClaimFailsAndNeverCallsNative() {
-        val link = FakePadLink(fd = null)
+        val claims = FakeClaims(fd = null)
         var nativeCalls = 0
         val a = audio(
-            link,
+            claims,
             out = IsoOutCall { _, _, _, _ ->
                 nativeCalls += 1
                 0
@@ -235,11 +223,11 @@ class DirectAudioTest {
         val failed = terminal as DirectAudioState.Failed
         assertTrue(failed.detail, failed.detail.contains("interface 1 was refused"))
         // the claim was attempted and refused; nothing left to release
-        assertEquals(listOf("claim 1 alt 1"), link.events)
+        assertEquals(listOf("claim 1 alt 1"), claims.events)
     }
 
     @Test fun theMicRecordsInChunksWithALiveLevelAndHonestCounts() {
-        val link = FakePadLink(fd = 9)
+        val claims = FakeClaims(fd = 9)
         val chunk = ShortArray(9600) { if (it % 2 == 0) 16384 else -16384 }
         val inCall = IsoInCall { fd, endpoint, out, slot ->
             assertEquals(9, fd)
@@ -248,10 +236,10 @@ class DirectAudioTest {
             System.arraycopy(chunk, 0, out, 0, out.size)
             100
         }
-        val a = audio(link, inCall = inCall)
+        val a = audio(claims, inCall = inCall)
         a.start(DirectAudioKind.MIC)
         val terminal = runToEnd(a)
-        assertEquals(listOf("claim 2 alt 1", "release 2"), link.events)
+        assertEquals(listOf("claim 2 alt 1", "release 2"), claims.events)
         val running = states.filterIsInstance<DirectAudioState.Running>()
         assertTrue("a live level each chunk", running.size >= 50)
         // half scale filled in by the fake: the meter reads it, rounded nothing away
@@ -263,17 +251,17 @@ class DirectAudioTest {
     }
 
     @Test fun aUsbfsErrorFailsTheMicRunAndStillReleasesTheClaim() {
-        val link = FakePadLink(fd = 9)
-        val a = audio(link, inCall = IsoInCall { _, _, _, _ -> -5 })
+        val claims = FakeClaims(fd = 9)
+        val a = audio(claims, inCall = IsoInCall { _, _, _, _ -> -5 })
         a.start(DirectAudioKind.MIC)
         val terminal = runToEnd(a)
         val failed = terminal as DirectAudioState.Failed
         assertTrue(failed.detail, failed.detail.contains("usbfs error -5"))
-        assertEquals(listOf("claim 2 alt 1", "release 2"), link.events)
+        assertEquals(listOf("claim 2 alt 1", "release 2"), claims.events)
     }
 
     @Test fun stopReachesIntoTheNativeCallAndBoundsTheJoin() {
-        val link = FakePadLink(fd = 7)
+        val claims = FakeClaims(fd = 7)
         val entered = CountDownLatch(1)
         val nativeGo = CountDownLatch(1)
         val order = CopyOnWriteArrayList<String>()
@@ -283,7 +271,7 @@ class DirectAudioTest {
             order.add("native returned")
             0
         }
-        val a = audio(link, out = out, stop = {
+        val a = audio(claims, out = out, stop = {
             order.add("stop")
             nativeGo.countDown()
         })
@@ -301,7 +289,7 @@ class DirectAudioTest {
     }
 
     @Test fun aSecondStartWhileOneRunsIsIgnored() {
-        val link = FakePadLink(fd = 7)
+        val claims = FakeClaims(fd = 7)
         val entered = CountDownLatch(1)
         val nativeGo = CountDownLatch(1)
         var calls = 0
@@ -311,14 +299,46 @@ class DirectAudioTest {
             check(nativeGo.await(WAIT_MS_MAX, TimeUnit.MILLISECONDS))
             0
         }
-        val a = audio(link, out = out, stop = { nativeGo.countDown() })
+        val a = audio(claims, out = out, stop = { nativeGo.countDown() })
         a.start(DirectAudioKind.SPEAKER)
         check(entered.await(WAIT_MS_MAX, TimeUnit.MILLISECONDS))
         a.start(DirectAudioKind.MIC)
         assertEquals(1, calls)
         a.stop()
         // one claim only: the ignored start never even reached for the mic interface
-        assertEquals(listOf("claim 1 alt 1", "release 1"), link.events)
+        assertEquals(listOf("claim 1 alt 1", "release 1"), claims.events)
+    }
+
+    /**
+     * The crash of 2026-12-04, pinned: the fd each native call rides must be handed out by that
+     * run's own claim, never a standing one. Each claim hands out a fresh fd, so a rewind to any
+     * fixed fd - the shared HID connection's included - cannot pass this test.
+     */
+    @Test fun eachRunRidesItsOwnFreshClaimFdAndGivesItBack() {
+        val handedOut = CopyOnWriteArrayList<Int>()
+        val seenByNative = CopyOnWriteArrayList<Int>()
+        val released = CopyOnWriteArrayList<Int>()
+        val nextFd = AtomicInteger(11)
+        val claims = IsoClaimFactory { port ->
+            val fd = nextFd.getAndIncrement()
+            handedOut.add(fd)
+            IsoClaim(fd, giveBack = {
+                released.add(port.interfaceId)
+                true
+            })
+        }
+        val out = IsoOutCall { fd, _, _, _ ->
+            seenByNative.add(fd)
+            0
+        }
+        for (kind in listOf(DirectAudioKind.SPEAKER, DirectAudioKind.HEADPHONES)) {
+            val a = audio(claims, out = out)
+            a.start(kind)
+            runToEnd(a)
+        }
+        assertEquals("a fresh claim each run", listOf(11, 12), handedOut)
+        assertEquals("the native call rode exactly the claims' fds", handedOut, seenByNative)
+        assertEquals("both claims were given back", listOf(1, 1), released)
     }
 
     @Test fun theRoutingReportsReachARealWriter() {
@@ -342,14 +362,13 @@ class DirectAudioTest {
                 pumps += 1
             }
         }
-        val link = FakePadLink(fd = 7)
         for (kind in listOf(
             DirectAudioKind.SPEAKER,
             DirectAudioKind.HEADPHONES,
             DirectAudioKind.MIC,
         )) {
             val perRun = CopyOnWriteArrayList<DirectAudioState>()
-            val a = audio(link, writer = writer, sink = perRun)
+            val a = audio(FakeClaims(fd = 7), writer = writer, sink = perRun)
             a.start(kind)
             runToEnd(a, perRun)
             pumpOnceOrMore()

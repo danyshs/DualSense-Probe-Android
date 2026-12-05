@@ -26,8 +26,9 @@ private const val HID_FEATURE_REPORT_VALUE = 0x0300
 
 /**
  * A claim of interface 3: one queued [UsbRequest] reads input, [UsbDeviceConnection.bulkTransfer]
- * writes output (P7). Audio tests claim the streaming interfaces through [claimAudio] instead -
- * isochronous packets do not fit this class's queued request or bulk transfer.
+ * writes output (P7). Audio tests never stream on this connection's fd - they claim the
+ * streaming interfaces on their own connections through [isoClaimFactory], so usbfs reaps only
+ * their URBs.
  */
 class AndroidUsbLink(
     private val connection: UsbDeviceConnection,
@@ -40,9 +41,6 @@ class AndroidUsbLink(
     private val buffer = ByteBuffer.allocate(Limits.USB_INPUT_REPORT_BYTES)
     private var queued = false
     private val claimed = ArrayList<UsbInterface>()
-
-    // the audio claims by interface id, so a route release mid-run can give them back too (P64)
-    private val audioClaims = HashMap<Int, UsbInterface>()
 
     init {
         claimed.add(hid)
@@ -95,42 +93,11 @@ class AndroidUsbLink(
         return if (got > 0) buffer.copyOf(got) else null
     }
 
-    // alt 1 carries the streaming endpoints (P2); claim first, then select the alt setting, so
-    // the pad sees the interface held before its endpoints change. Android selects the alt by the
-    // interface object's own alternateSetting attribute, so the lookup above must have it right.
-    override fun claimAudio(interfaceId: Int, altSetting: Int): Int? {
-        if (audioClaims.containsKey(interfaceId)) return null
-        val iface = findUsbInterface(device, interfaceId, altSetting) ?: return null
-        if (!connection.claimInterface(iface, true)) return null
-        if (!connection.setInterface(iface)) {
-            // undo the claim, newest first, so a refused alt leaves nothing held
-            boundary("release refused alt", log) { connection.releaseInterface(iface) }
-            return null
-        }
-        audioClaims[interfaceId] = iface
-        claimed.add(iface)
-        return connection.fileDescriptor
-    }
-
-    override fun releaseAudio(interfaceId: Int) {
-        val iface = audioClaims.remove(interfaceId) ?: return
-        // P64: alt 0 first, then release; the alt 0 entry is its own interface object
-        val alt0 = findUsbInterface(device, interfaceId, 0)
-        if (alt0 != null && alt0 !== iface) {
-            boundary("audio alt 0", log) { connection.setInterface(alt0) }
-        }
-        boundary("audio release", log) { connection.releaseInterface(iface) }
-        claimed.remove(iface)
-    }
-
     override fun releaseInterfaces() {
         request.cancel()
         request.close()
         for (iface in claimed) connection.releaseInterface(iface)
         claimed.clear()
-        // a route release mid-audio-run hands the audio claims back too, P64-style
-        for (iface in audioClaims.values) connection.releaseInterface(iface)
-        audioClaims.clear()
     }
 
     override fun close() = connection.close()
@@ -243,10 +210,11 @@ fun hidClaimFactory(
 }
 
 /**
- * The raw full-duplex card's claims: one connection PER PORT, so each stream's usbfs fd is its
- * own and the per-fd URB reaps never cross (P63). Same claim shape as [AndroidUsbLink.claimAudio]
- * (claim at the streaming alt, then select it) and the same give-back (P64: alt 0, release,
- * close). Null on any refusal; the caller reports it.
+ * The audio claims: one connection PER PORT, so each stream's usbfs fd is its
+ * own and the per-fd URB reaps never cross (P63). Shared by the raw full-duplex card and the
+ * tone/mic cards - the shared HID fd's reap queue mixes in Android's own HID URBs, which the
+ * tone card hit on the phone (2026-12-04). claim at the streaming alt, then select it; the
+ * give-back is P64: alt 0, release, close. Null on any refusal; the caller reports it.
  */
 fun isoClaimFactory(
     manager: UsbManager,
@@ -254,23 +222,23 @@ fun isoClaimFactory(
     log: (String) -> Unit,
 ): IsoClaimFactory = IsoClaimFactory { port ->
     val iface = findUsbInterface(device, port.interfaceId, port.altSetting) ?: run {
-        log("duplex: no interface ${port.interfaceId}")
+        log("iso claim: no interface ${port.interfaceId}")
         return@IsoClaimFactory null
     }
     val connection = manager.openDevice(device)
     if (connection == null) {
-        log("duplex: openDevice refused on interface ${port.interfaceId}")
+        log("iso claim: openDevice refused on interface ${port.interfaceId}")
         return@IsoClaimFactory null
     }
     if (!connection.claimInterface(iface, true)) {
-        log("duplex: claiming interface ${port.interfaceId} was refused")
-        boundary("duplex close after refused claim", log) { connection.close() }
+        log("iso claim: claiming interface ${port.interfaceId} was refused")
+        boundary("iso claim close after refused claim", log) { connection.close() }
         return@IsoClaimFactory null
     }
     if (!connection.setInterface(iface)) {
-        log("duplex: alt ${port.altSetting} refused on interface ${port.interfaceId}")
-        boundary("duplex release refused alt", log) { connection.releaseInterface(iface) }
-        boundary("duplex close refused alt", log) { connection.close() }
+        log("iso claim: alt ${port.altSetting} refused on interface ${port.interfaceId}")
+        boundary("iso claim release refused alt", log) { connection.releaseInterface(iface) }
+        boundary("iso claim close refused alt", log) { connection.close() }
         return@IsoClaimFactory null
     }
     IsoClaim(
@@ -278,11 +246,11 @@ fun isoClaimFactory(
         giveBack = {
             // P64: alt 0 first when the alt has one, then release; the fd's owner closes last
             findUsbInterface(device, port.interfaceId, 0)?.let { alt0 ->
-                boundary("duplex audio alt 0", log) { connection.setInterface(alt0) }
+                boundary("iso claim alt 0", log) { connection.setInterface(alt0) }
             }
             val released =
-                boundary("duplex audio release", log) { connection.releaseInterface(iface) }
-            boundary("duplex close", log) { connection.close() }
+                boundary("iso claim release", log) { connection.releaseInterface(iface) }
+            boundary("iso claim close", log) { connection.close() }
             released
         },
     )
