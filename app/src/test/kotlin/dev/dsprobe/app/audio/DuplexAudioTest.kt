@@ -79,6 +79,7 @@ class DuplexAudioTest {
         inCall: IsoInCall = IsoInCall { _, _, _, _ -> PACKETS_PER_CHUNK },
         isoStop: () -> Unit = {},
         writer: OutputWriter = writer(),
+        trace: (String, String) -> Unit = { _, _ -> },
     ) = DuplexAudio(
         claims,
         writer,
@@ -89,6 +90,7 @@ class DuplexAudioTest {
         out,
         inCall,
         isoStop,
+        trace,
     )
 
     @Test fun theInFlowDeductionReadsTheWholeWindowHonestly() {
@@ -240,6 +242,38 @@ class DuplexAudioTest {
         assertEquals(DuplexState.Idle, states.last())
         assertTrue("a stopped run reports no verdict", states.none { it is DuplexState.Done })
         waitFor("both claims back", { claims.live.get() == 0 })
+    }
+
+    /**
+     * WART 1 pinned: the duplex run's steps publish as its card's rows. Method: a trace sink
+     * instead of the feed; the OUT and IN workers interleave, so the steps are compared as a set
+     * while the verdict is pinned as the last one (the coordinator runs after both workers).
+     */
+    @Test fun aRunPublishesItsStepsOnTheDuplexCardControl() {
+        val steps = CopyOnWriteArrayList<String>()
+        duplex(FakeClaims(), trace = { step, detail -> steps.add("$step: $detail") }).start()
+        waitForTerminal()
+        assertEquals(
+            listOf(
+                "streaming started: streaming $OUT_PACKETS packets out",
+                "out stream ended: $OUT_PACKETS of $OUT_PACKETS packets out ok",
+                "in stream ended: 200 of 200 packets in ok",
+                "run ended: verdict in=FLOWED",
+            ).sorted(),
+            steps.sorted(),
+        )
+        assertEquals("run ended: verdict in=FLOWED", steps.last())
+    }
+
+    @Test fun aUsbfsFailurePublishesTheRunFailedStep() {
+        val steps = CopyOnWriteArrayList<String>()
+        duplex(
+            FakeClaims(),
+            inCall = IsoInCall { _, _, _, _ -> -7 },
+            trace = { step, detail -> steps.add("$step: $detail") },
+        ).start()
+        waitForTerminal()
+        assertTrue(steps.toString(), steps.any { it.startsWith("run failed: ") })
     }
 
     @Test fun theRoutingReportsReachARealWriter() {

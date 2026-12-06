@@ -306,8 +306,8 @@
     <string name="tone_no_device">Android offers no output device for the pad (asked just now). Tap again if one appears.</string>
     <string name="tone_failed">Android would not take the tone for the pad\'s output.</string>
     <string name="usb_audio_streaming">Streaming to the pad over Direct USB for one second.</string>
-    <string name="usb_tone_done">Packets out clean: %1$d of %2$d. Did you hear or feel it?</string>
-    <string name="usb_mic_done">Packets recorded clean: %1$d of %2$d. Loudest level %3$d%%. Nothing was saved.</string>
+    <string name="usb_tone_done">Packets out clean: %1$d, errors: %2$d. Did you hear or feel it?</string>
+    <string name="usb_mic_done">Packets recorded clean: %1$d, errors: %2$d. Loudest level %3$d%%. Nothing was saved.</string>
     <string name="usb_audio_failed">Did not run: %1$s.</string>
     <string name="claim_needs_usb">The pad must be on Android\'s USB route for this test; switch out of Direct USB.</string>
     <string name="claim_holding">Holding interface 3, %1$d s left. The mic is still recording.</string>

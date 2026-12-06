@@ -26,6 +26,7 @@ class ClaimUnderRecordTest {
         claimHoldMs: Long = 50,
         afterReleaseReadMs: Long = 20,
         pollMs: Long = 10,
+        trace: (String, String) -> Unit = { _, _ -> },
     ) = ClaimUnderRecord(
         { msg -> log.add(msg) },
         { next -> states.add(next) },
@@ -33,6 +34,7 @@ class ClaimUnderRecordTest {
         claimHoldMs,
         afterReleaseReadMs,
         pollMs,
+        trace,
     )
 
     /** Polls [until] true, failing on [WAIT_MS_MAX] instead of hanging on a wedged worker. */
@@ -240,6 +242,55 @@ class ClaimUnderRecordTest {
         val failed = states.single() as ClaimState.Failed
         assertTrue(failed.detail, failed.detail.contains("USB route"))
         assertTrue(states.none { it is ClaimState.Claimed || it is ClaimState.Done })
+    }
+
+    /**
+     * WART 1 pinned: the claim run's steps publish as its card's rows. Method: a trace sink instead
+     * of the feed over a whole deterministic fake run (the one worker thread reads the fake mic, so
+     * the frame counts are exact): the three samples, the release, then the verdict.
+     */
+    @Test fun aHappyRunPublishesItsSamplesAndVerdictOnItsOwnCardControl() {
+        val steps = CopyOnWriteArrayList<String>()
+        claim(trace = { step, detail -> steps.add("$step: $detail") }).also { c ->
+            c.begin(FakeClaims(), FakeMic())
+        }
+        waitFor("a terminal state") {
+            states.isNotEmpty() && states.last() is ClaimState.Done
+        }
+        assertEquals(
+            listOf(
+                "frames at claim: at claim frames=960 routed=type 22",
+                "frames mid claim: mid claim frames=2400",
+                "claim released: released",
+                "frames after release: after release frames=4320",
+                "run ended: flow FLOWED, frames 960 -> 2400 -> 4320",
+            ),
+            steps,
+        )
+    }
+
+    @Test fun aDeniedRunPublishesItsRefusalWithoutRunningAnything() {
+        val steps = CopyOnWriteArrayList<String>()
+        claim(trace = { step, detail -> steps.add("$step: $detail") })
+            .deny("the pad is not on Android's USB route")
+        assertEquals(listOf("run refused: the pad is not on Android's USB route"), steps)
+        assertTrue(states.none { it is ClaimState.Claimed || it is ClaimState.Done })
+    }
+
+    @Test fun aFailedRunPublishesTheRunFailedStep() {
+        val steps = CopyOnWriteArrayList<String>()
+        claim(trace = { step, detail -> steps.add("$step: $detail") })
+            .begin(FakeClaims(refuse = true), FakeMic())
+        waitFor("a terminal state") {
+            states.isNotEmpty() && states.last() is ClaimState.Failed
+        }
+        assertEquals(
+            listOf(
+                "frames at claim: at claim frames=960 routed=type 22",
+                "run failed: claiming interface 3 was refused",
+            ),
+            steps,
+        )
     }
 
     @Test fun theDefaultWindowsFitTheShippedRecording() {

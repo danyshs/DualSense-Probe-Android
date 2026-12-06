@@ -11,13 +11,18 @@ import android.util.Log
 import dev.dsprobe.app.AppLimits
 import dev.dsprobe.app.CrashHandler
 import dev.dsprobe.app.audio.DirectAudio
+import dev.dsprobe.app.audio.DirectAudioKind
 import dev.dsprobe.app.audio.DuplexAudio
+import dev.dsprobe.app.debug.CLAIM_CARD_ID
+import dev.dsprobe.app.debug.DUPLEX_CARD_ID
 import dev.dsprobe.app.debug.DebugHub
 import dev.dsprobe.app.debug.DebugRunner
 import dev.dsprobe.app.debug.LogFooter
 import dev.dsprobe.app.debug.LogInput
 import dev.dsprobe.app.debug.RunnerEnv
 import dev.dsprobe.app.debug.TestResult
+import dev.dsprobe.app.debug.audioControlOf
+import dev.dsprobe.app.debug.audioRunEvent
 import dev.dsprobe.app.debug.buildCatalogue
 import dev.dsprobe.app.debug.connectionOf
 import dev.dsprobe.app.debug.padHeaderFields
@@ -61,6 +66,24 @@ class PadSession(context: Context) : RouteHost {
             )
         }
     }
+
+    // only the discrete run steps reach the trace (claim, stream, counts, failure) - never the
+    // per-chunk state, which would flood the feeder the same way an axis control would
+    private fun publishAudioStep(route: Route, control: String, step: String, detail: String) {
+        if (feed.isActive) {
+            feed.publish(audioRunEvent(System.nanoTime(), route, control, step, detail))
+        }
+    }
+
+    private fun publishUsbAudioStep(kind: DirectAudioKind, step: String, detail: String) =
+        publishAudioStep(Route.DIRECT_USB, audioControlOf(kind), step, detail)
+
+    private fun publishDuplexStep(step: String, detail: String) =
+        publishAudioStep(Route.DIRECT_USB, DUPLEX_CARD_ID, step, detail)
+
+    /** The claim test's steps on the Android route; wired where GuidedScreen builds its driver. */
+    fun publishClaimStep(step: String, detail: String) =
+        publishAudioStep(Route.ANDROID, CLAIM_CARD_ID, step, detail)
 
     /**
      * What the runner needs from the app: the live route, the route switches, sends, and Android
@@ -244,11 +267,13 @@ class PadSession(context: Context) : RouteHost {
                 isoClaimFactory(usbManager, audioDevice, ::logWarn),
                 route.writer,
                 ::logWarn,
+                trace = ::publishUsbAudioStep,
             )
             directDuplex = DuplexAudio(
                 isoClaimFactory(usbManager, audioDevice, ::logWarn),
                 route.writer,
                 ::logWarn,
+                trace = ::publishDuplexStep,
             )
             route.start()
             lastFirmware = route.firmware

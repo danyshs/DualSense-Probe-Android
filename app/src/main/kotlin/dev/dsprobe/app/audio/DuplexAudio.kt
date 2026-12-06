@@ -94,6 +94,8 @@ class DuplexAudio(
     private val isoIn: IsoInCall =
         IsoInCall { fd, ep, out, slot -> IsoNative.isoInRecord(fd, ep, out, slot) },
     private val isoStop: () -> Unit = { IsoNative.isoStop() },
+    // one step of the run onto the duplex card's log sheet; the app wires a feed publisher
+    private val trace: (step: String, detail: String) -> Unit = { _, _ -> },
 ) {
     init {
         val durationMsMax = Limits.AUDIO_TEST_DURATION_MS_MAX.toLong()
@@ -188,7 +190,7 @@ class DuplexAudio(
                 val pcm = pcmFor(DirectAudioKind.SPEAKER, runMs)
                 checkIsoCall(claim.fd, ISO_OUT_PORT, pcm.size, ISO_SLOT_DUPLEX_OUT)
                 outExpected = pcm.size / ISO_OUT_PORT.samplesPerPacket()
-                log("duplex: streaming $outExpected packets out")
+                say("streaming started", "streaming $outExpected packets out")
                 val ok =
                     isoOut.start(
                         claim.fd,
@@ -200,7 +202,7 @@ class DuplexAudio(
                     abort("the speaker stream failed: usbfs error $ok")
                 } else {
                     outOk = ok
-                    log("duplex: $ok of $outExpected packets out ok")
+                    say("out stream ended", "$ok of $outExpected packets out ok")
                 }
             } finally {
                 boundary("duplex release out", log) { claim.giveBack() }
@@ -258,7 +260,7 @@ class DuplexAudio(
             chunksDone += 1
             onState(DuplexState.Running(runMs - chunksDone * inChunkMs, level))
         }
-        log("duplex: $inOk of $inExpected packets in ok")
+        say("in stream ended", "$inOk of $inExpected packets in ok")
     }
 
     // the verdict, once both workers finish - or the honest failure when the window is not enough
@@ -282,16 +284,22 @@ class DuplexAudio(
             return
         }
         if (stopRequested) return // a stopped run reports Idle, never a verdict
-        log("duplex: verdict in=${inFlowOf(inOk, inExpected)}")
+        say("run ended", "verdict in=${inFlowOf(inOk, inExpected)}")
         onState(DuplexState.Done(outOk, outExpected, inOk, inExpected, inFlowOf(inOk, inExpected)))
     }
 
     /** Records the first failure and stops both streams within one poll interval. */
     private fun abort(detail: String) {
-        log("duplex: $detail")
+        say("run failed", detail)
         failure.compareAndSet(null, detail)
         stopRequested = true
         isoStop()
+    }
+
+    // one step of the run: the log line as before, plus the row the card's sheet listens for
+    private fun say(step: String, detail: String) {
+        log("duplex: $detail")
+        trace(step, detail)
     }
 
     private fun sleep(ms: Long) {

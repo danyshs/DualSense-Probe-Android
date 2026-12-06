@@ -203,6 +203,8 @@ private fun audioCard(
     factsRow = factsRowText(rows),
     confidence = confidenceOfRows(rows),
     tryIt = tryIt,
+    // the run's steps are published under the card's own id, so its sheet shows its run alone
+    listens = listOf(id),
 )
 
 // Android mode cannot reach the haptics channels at all (P44); only the Direct USB claim does,

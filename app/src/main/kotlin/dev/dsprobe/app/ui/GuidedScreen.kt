@@ -508,7 +508,7 @@ fun GuidedScreen(
     val context = LocalContext.current
     val mic = remember(context) { AndroidMic(context.applicationContext) }
     val tone = remember(context) { AndroidTone(context.applicationContext) }
-    val claim = remember(context) { ClaimUnderRecord(log = { Log.w(TAG, it) }) }
+    val claim = rememberClaim(session)
     val micTap = rememberMicTap(mic)
     val claimTap = rememberClaimTap(session, mic, claim, view.state)
     val shareTitle = stringResource(R.string.debug_share)
@@ -579,6 +579,12 @@ fun GuidedScreen(
 private fun NoteTourWiring(tour: EndpointTour, card: EndpointCard?, connection: Connection) {
     LaunchedEffect(card?.id, connection) { tour.noteConnection(connection) }
     LaunchedEffect(connection) { tour.noteRawWire(connection == Connection.DIRECT_USB) }
+}
+
+// the claim card's driver: its steps also reach the trace, so its sheet shows its own run
+@Composable
+private fun rememberClaim(session: PadSession): ClaimUnderRecord = remember(session) {
+    ClaimUnderRecord(log = { Log.w(TAG, it) }, trace = session::publishClaimStep)
 }
 
 // the claim card's tap: both permissions in, then the mic starts and the claim opens beside it

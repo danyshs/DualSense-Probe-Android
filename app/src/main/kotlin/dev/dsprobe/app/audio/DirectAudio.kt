@@ -111,6 +111,9 @@ class DirectAudio(
     private val isoIn: IsoInCall =
         IsoInCall { fd, ep, out, slot -> IsoNative.isoInRecord(fd, ep, out, slot) },
     private val isoStop: () -> Unit = { IsoNative.isoStop() },
+    // one step of the run onto the card's log sheet; the app wires a feed publisher, tests a sink
+    private val trace: (kind: DirectAudioKind, step: String, detail: String) -> Unit =
+        { _, _, _ -> },
 ) {
     var state: DirectAudioState by mutableStateOf(DirectAudioState.Idle)
         private set
@@ -162,6 +165,12 @@ class DirectAudio(
         if (kind == DirectAudioKind.MIC) runMic() else runStream(kind)
     }
 
+    // one step of the run: the log line as before, plus the row the card's sheet listens for
+    private fun say(kind: DirectAudioKind, step: String, detail: String) {
+        log("usb audio: $detail")
+        trace(kind, step, detail)
+    }
+
     private fun runStream(kind: DirectAudioKind) {
         val port = portOf(kind)
         val pcm = pcmFor(kind)
@@ -169,9 +178,9 @@ class DirectAudio(
         try {
             checkIsoCall(claim.fd, port, pcm.size, ISO_SLOT_SOLO)
             val expected = pcm.size / port.samplesPerPacket()
-            log("usb audio: streaming $kind, $expected packets")
+            say(kind, "streaming started", "streaming $kind, $expected packets")
             val ok = isoOut.start(claim.fd, port.endpointAddress, pcm, ISO_SLOT_SOLO)
-            log("usb audio: $kind $ok of $expected packets ok")
+            say(kind, "run ended", "$kind $ok of $expected packets ok")
             onState(finishedOrIdle(ok, expected, 0f, stopRequested))
         } finally {
             giveInterfaceBack(claim)
@@ -199,7 +208,11 @@ class DirectAudio(
                 val packets = isoIn.record(claim.fd, port.endpointAddress, chunk, ISO_SLOT_SOLO)
                 if (packets < 0) {
                     val failed = DirectAudioState.Failed("usbfs error $packets")
-                    log("usb audio: mic chunk $done failed: ${failed.detail}")
+                    say(
+                        DirectAudioKind.MIC,
+                        "run failed",
+                        "mic chunk $done failed: ${failed.detail}",
+                    )
                     onState(failed)
                     return
                 }
@@ -215,7 +228,11 @@ class DirectAudio(
                 )
             }
             val loudestPercent = "%.0f".format(peak * PERCENT_FULL)
-            log("usb audio: mic $ok of $expected packets ok, loudest level $loudestPercent%")
+            say(
+                DirectAudioKind.MIC,
+                "run ended",
+                "mic $ok of $expected packets ok, loudest level $loudestPercent%",
+            )
             onState(finishedOrIdle(ok, expected, peak, stopRequested))
         } finally {
             giveInterfaceBack(claim)
@@ -239,11 +256,11 @@ class DirectAudio(
         val claim = claims.claim(port)
         if (claim == null) {
             val why = "claiming interface ${port.interfaceId} was refused"
-            log("usb audio: $why")
+            say(kind, "claim refused", why)
             onState(DirectAudioState.Failed(why))
             return null
         }
-        log("usb audio: claimed interface ${port.interfaceId}, alt ${port.altSetting}")
+        say(kind, "claim taken", "claimed interface ${port.interfaceId}, alt ${port.altSetting}")
         routeFor(kind)
         try {
             Thread.sleep(ROUTE_SETTLE_MS)

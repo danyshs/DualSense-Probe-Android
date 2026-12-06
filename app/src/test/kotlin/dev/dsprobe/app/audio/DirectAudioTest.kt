@@ -66,6 +66,7 @@ class DirectAudioTest {
         writer: OutputWriter? = null,
         // one sink per run: a shared one lets one run's terminal state end another run's wait
         sink: MutableList<DirectAudioState> = states,
+        trace: (DirectAudioKind, String, String) -> Unit = { _, _, _ -> },
     ) = DirectAudio(
         claims,
         writer ?: OutputWriter({ it.size }, { 0L }, {}, { msg -> log.add(msg) }),
@@ -74,6 +75,7 @@ class DirectAudioTest {
         out,
         inCall,
         stop,
+        trace,
     )
 
     /** Waits for the worker's terminal state; [DirectAudio.stop] afterwards posts Idle. */
@@ -178,6 +180,59 @@ class DirectAudioTest {
         } catch (expected: IllegalStateException) {
             assertTrue(expected.message!!, expected.message!!.contains("no tone"))
         }
+    }
+
+    /**
+     * WART 1 pinned: each run's steps publish on the card's own control id, so the audio card's log
+     * sheet shows its run. Method: a trace sink instead of the feed, captured over a whole fake
+     * speaker run; the expected steps are the claim, the stream and the honest end counts.
+     */
+    @Test fun aRunPublishesItsStepsOnItsOwnCardControl() {
+        val claims = FakeClaims(fd = 7)
+        val steps = CopyOnWriteArrayList<String>()
+        val out = IsoOutCall { _, _, pcm, _ -> pcm.size / ISO_OUT_PORT.samplesPerPacket() }
+        val a = audio(claims, out = out, trace = { kind, step, detail ->
+            steps.add("$kind $step: $detail")
+        })
+        a.start(DirectAudioKind.SPEAKER)
+        runToEnd(a)
+        assertEquals(
+            listOf(
+                "SPEAKER claim taken: claimed interface 1, alt 1",
+                "SPEAKER streaming started: streaming SPEAKER, 1000 packets",
+                "SPEAKER run ended: SPEAKER 1000 of 1000 packets ok",
+            ),
+            steps,
+        )
+    }
+
+    @Test fun aRefusedClaimPublishesOnlyItsOwnRefusal() {
+        val steps = CopyOnWriteArrayList<String>()
+        val a = audio(
+            FakeClaims(fd = null),
+            trace = { kind, step, detail -> steps.add("$kind $step: $detail") },
+        )
+        a.start(DirectAudioKind.HEADPHONES)
+        runToEnd(a)
+        assertEquals(listOf("HEADPHONES claim refused: claiming interface 1 was refused"), steps)
+    }
+
+    @Test fun aFailedMicChunkPublishesTheRunFailedStep() {
+        val steps = CopyOnWriteArrayList<String>()
+        val a = audio(
+            FakeClaims(fd = 9),
+            inCall = IsoInCall { _, _, _, _ -> -5 },
+            trace = { kind, step, detail -> steps.add("$kind $step: $detail") },
+        )
+        a.start(DirectAudioKind.MIC)
+        runToEnd(a)
+        assertEquals(
+            listOf(
+                "MIC claim taken: claimed interface 2, alt 1",
+                "MIC run failed: mic chunk 0 failed: usbfs error -5",
+            ),
+            steps,
+        )
     }
 
     @Test fun aStreamRunClaimsRoutesStreamsThenReleasesInThatOrder() {

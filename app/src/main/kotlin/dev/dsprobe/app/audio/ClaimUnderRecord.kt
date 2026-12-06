@@ -101,6 +101,8 @@ class ClaimUnderRecord(
     private val claimHoldMs: Long = CLAIM_HOLD_MS,
     private val afterReleaseReadMs: Long = AFTER_RELEASE_READ_MS,
     private val pollMs: Long = POLL_MS,
+    // one step of the run onto the claim card's log sheet; the app wires a feed publisher
+    private val trace: (step: String, detail: String) -> Unit = { _, _ -> },
 ) {
     init {
         require(pollMs > 0) { "poll $pollMs ms" }
@@ -140,7 +142,10 @@ class ClaimUnderRecord(
     }
 
     /** Gating already said no; the card shows this reason instead of running anything. */
-    fun deny(detail: String) = onState(ClaimState.Failed(detail))
+    fun deny(detail: String) {
+        say("run refused", detail)
+        onState(ClaimState.Failed(detail))
+    }
 
     /** Stops the test; the worker releases its claim on the way out, bounded by the joins. */
     fun stop() {
@@ -181,11 +186,16 @@ class ClaimUnderRecord(
             midClaim = holdClaim(mic, atClaim, routed) ?: return
         } finally {
             released = claim.release()
-            log(if (released == true) "claim test: released" else "claim test: release was refused")
+            if (released == true) {
+                say("claim released", "released")
+            } else {
+                say("release refused", "release was refused")
+            }
         }
         val afterRelease = readAfterRelease(mic)
         if (stopRequested) return // a stopped run reports Idle, never a verdict
         val flow = claimFlowOf(atClaim, midClaim, afterRelease)
+        say("run ended", "flow $flow, frames $atClaim -> $midClaim -> $afterRelease")
         onState(ClaimState.Done(flow, atClaim, midClaim, afterRelease, released == true))
     }
 
@@ -236,13 +246,19 @@ class ClaimUnderRecord(
     }
 
     private fun fail(detail: String) {
-        log("claim test: $detail")
+        say("run failed", detail)
         onState(ClaimState.Failed(detail))
     }
 
     private fun logAt(stage: String, frames: Long, routed: String?) {
         val routing = if (routed == null) "" else " routed=$routed"
-        log("claim test: $stage frames=$frames$routing")
+        say("frames $stage", "$stage frames=$frames$routing")
+    }
+
+    // one step of the run: the log line as before, plus the row the card's sheet listens for
+    private fun say(step: String, detail: String) {
+        log("claim test: $detail")
+        trace(step, detail)
     }
 
     private fun sleepInterruptibly(ms: Long) {
