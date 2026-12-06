@@ -57,6 +57,9 @@ private sealed interface Plan {
  * report as the very last one: after any pending change, instead of any resend, and nothing after
  * it.
  * Only fields the app has set are resent: entering Direct USB never repaints LEDs nobody asked for.
+ * Sends that fail [AppLimits.SEND_FAILURES_IN_A_ROW_MAX] times in a row fail the writer closed:
+ * it drops what it holds, ends its loop, and the route is told once. A dead claim cannot be
+ * spun on.
  */
 class OutputWriter(
     private val sink: ReportSink,
@@ -82,6 +85,7 @@ class OutputWriter(
     private var finalPlanned = false
     private var failuresInARow = 0
     private var failingReported = false
+    private var failedClosed = false
     private val rawPending = ArrayDeque<OutputRequest.RawBit>()
     private var allOffPending = false
     private var lastFailedTakenBytes = 0
@@ -300,7 +304,7 @@ class OutputWriter(
     /** What to do at [now], decided under the lock; sending happens outside it. */
     private fun plan(now: Long): Plan {
         // nothing is sent after the final report, not even a step that came due since
-        if (halted || finalPlanned) return Plan.Done
+        if (halted || failedClosed || finalPlanned) return Plan.Done
         expireRumble(now)
         expireTriggers(now)
         advanceRumble(now)
@@ -482,12 +486,32 @@ class OutputWriter(
             failedCount += 1
             failuresInARow += 1
             lastFailedTakenBytes = takenBytes
-            // a failed change goes out again on the next pass; a failed final report is logged,
-            // not retried; a raw send is not retried — it is a probe, not held state
-            if (!job.isFinal) dirty.addAll(job.fields)
+            if (failuresInARow >= AppLimits.SEND_FAILURES_IN_A_ROW_MAX) {
+                failClosedLocked()
+            } else if (!job.isFinal) {
+                // a failed change goes out again on the next pass; a failed final report is
+                // logged, not retried; a raw send is not retried — it is a probe, not held state
+                dirty.addAll(job.fields)
+            }
         }
         log("output report ${takenText(takenBytes, job.report.size)} (${job.fields})")
         reportFailingOnce(job.report.size)
+    }
+
+    /**
+     * The link is dead, not slow: another pass could only repeat the failure, so hold nothing
+     * and end. [reportFailingOnce] has told the route to hand the pad back.
+     */
+    private fun failClosedLocked() {
+        failedClosed = true
+        dirty.clear()
+        rawPending.clear()
+        allOffPending = false
+        rumbleDeadlineMs = null
+        rumbleSteps = null
+        rumbleStepIndex = -1
+        rightTriggerDeadlineMs = null
+        leftTriggerDeadlineMs = null
     }
 
     private fun reportFailingOnce(reportBytes: Int) {
@@ -528,7 +552,7 @@ class OutputWriter(
         wakeNeeded = false
     }
 
-    /** The writer thread's body. Ends when the final report is out, or on [halt]. */
+    /** The writer thread's body. Ends when the final report is out, on [halt], or once closed. */
     fun run() {
         while (!halted) {
             val waitMs = pumpOnce() ?: return

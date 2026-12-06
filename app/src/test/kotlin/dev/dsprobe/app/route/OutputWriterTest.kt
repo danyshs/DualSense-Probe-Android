@@ -161,23 +161,67 @@ class OutputWriterTest {
         assertTrue(rig.sent.isEmpty())
     }
 
-    @Test fun aRefusedReportIsRetriedAndTheFailureIsToldOnce() {
-        rig.accept = false
-        w.change(OutputField.LIGHTBAR) { it.copy(lightbar = red) }
-        repeat(AppLimits.SEND_FAILURES_IN_A_ROW_MAX + 3) {
-            w.pumpOnce()
+    // Goal: only the unbounded spin dies — a refused send still retries while the failures stay
+    // intermittent. Method: refuse four in a row, deliver, three times over; no fault, no close.
+    @Test fun intermittentRefusalsBelowTheThresholdNeverFailTheWriterClosed() {
+        repeat(3) {
+            rig.accept = false
+            w.change(OutputField.LIGHTBAR) { it.copy(lightbar = red) }
+            repeat(AppLimits.SEND_FAILURES_IN_A_ROW_MAX - 1) {
+                assertTrue(w.pumpOnce() != null)
+                rig.now += Limits.OUTPUT_INTERVAL_MS_MIN
+            }
+            rig.accept = true
+            rig.now += Limits.OUTPUT_INTERVAL_MS_MIN
+            assertTrue(w.pumpOnce() != null)
             rig.now += Limits.OUTPUT_INTERVAL_MS_MIN
         }
-        assertEquals(1, rig.failing.size)
-        assertTrue(rig.sent.size >= AppLimits.SEND_FAILURES_IN_A_ROW_MAX)
-        rig.accept = true
-        val before = rig.sent.size
-        w.pumpOnce()
-        assertEquals(before + 1, rig.sent.size)
-        assertArrayEquals(
-            buildUsbOutput(off.copy(lightbar = red), setOf(OutputField.LIGHTBAR)),
-            rig.sent.last(),
+        assertEquals(
+            "every cycle's change went out on its retry: the count reset on each success",
+            3 * AppLimits.SEND_FAILURES_IN_A_ROW_MAX,
+            rig.sent.size,
         )
+        assertTrue("no fault was reported below the threshold", rig.failing.isEmpty())
+        rig.now += Limits.OUTPUT_RESEND_INTERVAL_MS
+        assertTrue("the writer is still working after all of it", w.pumpOnce() != null)
+    }
+
+    // Goal: SEND_FAILURES_IN_A_ROW_MAX consecutive refused sends mean a dead claim, so the writer
+    // fails closed once and stops retrying for good. Method: refuse every send behind one change
+    // and count the attempts, the fault reports and what a healed link then gets.
+    @Test fun refusalsInARowPastTheThresholdFailTheWriterClosedExactlyOnce() {
+        rig.accept = false
+        w.change(OutputField.LIGHTBAR) { it.copy(lightbar = red) }
+        repeat(AppLimits.SEND_FAILURES_IN_A_ROW_MAX) {
+            assertTrue("the failure bound hasn't tripped yet", w.pumpOnce() != null)
+            rig.now += Limits.OUTPUT_INTERVAL_MS_MIN
+        }
+        assertEquals(AppLimits.SEND_FAILURES_IN_A_ROW_MAX, rig.sent.size)
+        assertEquals(AppLimits.SEND_FAILURES_IN_A_ROW_MAX.toLong(), w.failedCount)
+        assertEquals("one fault report, not a spin of them", 1, rig.failing.size)
+        assertTrue(
+            rig.failing[0].startsWith(
+                "output reports failing: ${AppLimits.SEND_FAILURES_IN_A_ROW_MAX} in a row",
+            ),
+        )
+        assertNull("the loop has ended", w.pumpOnce())
+        rig.accept = true
+        rig.now += 10 * Limits.OUTPUT_RESEND_INTERVAL_MS
+        assertNull("a healed link gets nothing: the writer stays closed", w.pumpOnce())
+        assertEquals(AppLimits.SEND_FAILURES_IN_A_ROW_MAX, rig.sent.size)
+    }
+
+    // Goal: the shipped bug — release behind a dead claim left the writer spinning on the queued
+    // change forever, so the release join could never collect it. Method: queue a change, finish,
+    // refuse every send, and require the loop to end on its own inside the drain bound.
+    @Test fun aFinishedWriterOnADeadLinkEndsItsOwnLoop() {
+        rig.accept = false
+        w.change(OutputField.LIGHTBAR) { it.copy(lightbar = red) }
+        w.finish()
+        rig.drain()
+        assertEquals(AppLimits.SEND_FAILURES_IN_A_ROW_MAX, rig.sent.size)
+        assertEquals(1, rig.failing.size)
+        assertNull(w.pumpOnce())
     }
 
     @Test fun haltStopsEverySendEvenTheFinalOne() {

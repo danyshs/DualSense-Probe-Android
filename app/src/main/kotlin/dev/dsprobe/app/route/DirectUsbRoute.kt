@@ -230,7 +230,9 @@ class DirectUsbRoute(
 
     /**
      * Gives the pad back, in this order: the writer sends its all-off report last and exits, the
-     * reader stops, both are joined, then the interface is released and the claim closed.
+     * reader stops, both are joined, then the interface is released and the claim closed. A writer
+     * that outlives its join window (a dead link, say) is halted and joined once more within the
+     * same window, so nothing of the route ever sends past the release.
      * Idempotent; safe from any thread but the route's own two.
      */
     fun release() {
@@ -238,6 +240,11 @@ class DirectUsbRoute(
         val deadlineNs = System.nanoTime() + AppLimits.RELEASE_JOIN_TIMEOUT_MS * NANOS_PER_MS
         writer.finish()
         join(writerThread, deadlineNs)
+        if (writerThread?.isAlive == true) {
+            // the graceful exit never came: stop the writer outright, not with interrupts
+            writer.halt()
+            join(writerThread, deadlineNs)
+        }
         readerStop.set(true)
         join(readerThread, deadlineNs)
         releaseLinkOnce()

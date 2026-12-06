@@ -1,13 +1,16 @@
 package dev.dsprobe.app.route
 
+import dev.dsprobe.app.AppLimits
 import dev.dsprobe.app.TestFixtures
 import dev.dsprobe.app.live.EventFeed
 import dev.dsprobe.app.live.LiveState
 import dev.dsprobe.pad.Button
 import dev.dsprobe.pad.OutputField
+import dev.dsprobe.pad.Rgb
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -20,10 +23,17 @@ private const val POLL_MS_MAX = 3_000L
 private const val FAKE_WAIT_MS = 15L
 private const val SLOW_WRITE_MS = 60L
 
+/**
+ * One write busy for longer than the whole release join window: the deadline passes while the
+ * writer is still inside it.
+ */
+private const val WRITE_PAST_RELEASE_JOIN_MS = 700L
+
 /** Hands out scripted reads, then timeouts; records what the route did to it, in order. */
 private class FakeLink(private val script: List<ReadResult>) : UsbLink {
     val events: MutableList<String> = Collections.synchronizedList(ArrayList())
     val writes = CopyOnWriteArrayList<ByteArray>()
+    val failedWrites = CopyOnWriteArrayList<ByteArray>()
     private var next = 0
 
     /**
@@ -32,9 +42,18 @@ private class FakeLink(private val script: List<ReadResult>) : UsbLink {
      */
     @Volatile var writeDelayMs = 0L
 
+    /** A dead claim: every write comes back with bulkTransfer's negative code. */
+    @Volatile var writeFails = false
+
+    /** How many writes have been taken and are sitting inside their fake delay. */
+    @Volatile var writeStarts = 0
+
     @Volatile private var readerThread: Thread? = null
 
     @Volatile private var writerThread: Thread? = null
+
+    /** True while the writer thread is still there to send anything. */
+    fun writerStillRunning(): Boolean = writerThread?.isAlive == true
 
     override fun readReport(timeoutMs: Int): ReadResult {
         readerThread = Thread.currentThread()
@@ -46,7 +65,13 @@ private class FakeLink(private val script: List<ReadResult>) : UsbLink {
 
     override fun writeReport(report: ByteArray): Int {
         if (Thread.currentThread().name.endsWith("writer")) writerThread = Thread.currentThread()
+        writeStarts += 1
         Thread.sleep(writeDelayMs)
+        if (writeFails) {
+            failedWrites.add(report.copyOf())
+            events.add("write-fail")
+            return -1
+        }
         writes.add(report.copyOf())
         events.add("write")
         return report.size
@@ -153,6 +178,70 @@ class DirectUsbRouteTest {
         assertEquals(1, link.writes.size)
         assertEquals(1, link.events.count { it.startsWith("release") })
         assertEquals(1, link.events.count { it == "close" })
+    }
+
+    // Goal: the shipped bug — backgrounding released the route but left the writer spinning on
+    // the dead claim, one failed send every minimum gap. Method: kill the claim's writes behind a
+    // queued change, release, and require the attempts to stop at the fail-closed bound with the
+    // writer joined and gone.
+    @Test fun releaseOnADeadClaimEndsTheWriterAtTheFailedSendBound() {
+        val link = open()
+        link.writeFails = true
+        route!!.writer.change(OutputField.LIGHTBAR) { it.copy(lightbar = Rgb(9u, 9u, 9u)) }
+        route!!.release()
+        assertEquals(
+            "the dead claim was spun on only up to the bound",
+            AppLimits.SEND_FAILURES_IN_A_ROW_MAX,
+            link.failedWrites.size,
+        )
+        assertEquals("the route was told once, not once per failed send", 1, faults.size)
+        assertTrue(faults[0].startsWith("output reports failing"))
+        assertEquals(
+            "the writer was collected before the claim was given back",
+            1,
+            link.events.count { it == "release readerAlive=false writerAlive=false" },
+        )
+        assertEquals(1, link.events.count { it == "close" })
+        assertNull(DirectUsbRoute.current)
+    }
+
+    // Goal: background → foreground → background must not double-clean or send twice, also when
+    // the claim is dead and the fault path has fired. Method: refuse every write, release twice,
+    // count the one-time cleanups.
+    @Test fun releasingTwiceOnADeadClaimCleansUpOnce() {
+        val link = open()
+        link.writeFails = true
+        route!!.writer.change(OutputField.LIGHTBAR) { it.copy(lightbar = Rgb(9u, 9u, 9u)) }
+        route!!.release()
+        route!!.release()
+        assertEquals(AppLimits.SEND_FAILURES_IN_A_ROW_MAX, link.failedWrites.size)
+        assertEquals(1, link.events.count { it.startsWith("release") })
+        assertEquals(1, link.events.count { it == "close" })
+        assertNull(DirectUsbRoute.current)
+    }
+
+    // Goal: a writer busy past its release join window must be halted, not left able to finish its
+    // queue on the handed-back claim. Method: one write slow enough to outlast the whole window,
+    // release while it is in flight, and require the writer thread to end with the release report
+    // and every resend never made.
+    @Test fun aWriterBusyPastItsReleaseJoinIsHaltedAndSendsNothingAfterwards() {
+        val link = open()
+        link.writeDelayMs = WRITE_PAST_RELEASE_JOIN_MS
+        route!!.writer.change(OutputField.LIGHTBAR) { it.copy(lightbar = Rgb(9u, 9u, 9u)) }
+        waitUntil("the lightbar write in flight") { link.writeStarts == 1 }
+        route!!.release()
+        waitUntil("the writer to end") { !link.writerStillRunning() }
+        assertEquals(
+            "the in-flight write was let finish; the release report never went out",
+            1,
+            link.writes.size,
+        )
+        assertFalse(
+            "no final all-off: a halted writer sends nothing more",
+            link.writes.last().contentEquals(TestFixtures.allOffGolden),
+        )
+        assertEquals(1, link.events.count { it == "close" })
+        assertNull(DirectUsbRoute.current)
     }
 
     @Test fun theCrashPathSendsOneAllOffItselfAndReleasesOnceWithoutJoining() {
