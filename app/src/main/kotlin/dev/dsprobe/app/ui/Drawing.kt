@@ -17,7 +17,7 @@ fun drawColors(): DrawColors {
     return remember(s) {
         DrawColors(
             s.primary,
-            s.outlineVariant,
+            s.outline,
             s.surfaceContainer,
             s.surfaceContainerHigh,
             s.onSurface,

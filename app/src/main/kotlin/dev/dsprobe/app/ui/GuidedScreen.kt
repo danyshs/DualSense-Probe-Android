@@ -34,7 +34,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -65,9 +67,15 @@ import dev.dsprobe.app.AppLimits
 import dev.dsprobe.app.R
 import dev.dsprobe.app.audio.AndroidMic
 import dev.dsprobe.app.audio.AndroidTone
+import dev.dsprobe.app.audio.ClaimState
 import dev.dsprobe.app.audio.ClaimUnderRecord
-import dev.dsprobe.app.audio.DirectAudio
-import dev.dsprobe.app.audio.DuplexAudio
+import dev.dsprobe.app.audio.DirectAudioState
+import dev.dsprobe.app.audio.DuplexState
+import dev.dsprobe.app.audio.MicState
+import dev.dsprobe.app.audio.SuppressSfxWhile
+import dev.dsprobe.app.audio.ToneState
+import dev.dsprobe.app.debug.CardChallengeSnapshot
+import dev.dsprobe.app.debug.CardKind
 import dev.dsprobe.app.debug.Confidence
 import dev.dsprobe.app.debug.Connection
 import dev.dsprobe.app.debug.DebugRunner
@@ -86,27 +94,35 @@ import dev.dsprobe.app.debug.guessText
 import dev.dsprobe.app.debug.locationLines
 import dev.dsprobe.app.debug.readoutKindOf
 import dev.dsprobe.app.debug.sheetLines
-import dev.dsprobe.app.output.OutputsShown
 import dev.dsprobe.app.pad.Transport
 import dev.dsprobe.app.route.PadSession
-import dev.dsprobe.app.route.Reduction
-import dev.dsprobe.app.route.Route
 import dev.dsprobe.app.route.RouteState
 import dev.dsprobe.app.route.boundary
 import dev.dsprobe.app.route.hidClaimFactory
+import dev.dsprobe.app.ui.theme.BenchColors
 import dev.dsprobe.app.ui.theme.NumberStyle
 
 private const val TAG = "GuidedScreen"
 private const val DRAG_PX_MIN = 12f
 private const val HANDLE_WIDTH_DP = 40
 private const val HANDLE_HEIGHT_DP = 4
-
+private const val CHEVRON_SIZE_DP = 40
+private const val TITLE_LINES_MAX = 2
+private val FULL_READOUT_KINDS = setOf(ReadoutKind.MOTION, ReadoutKind.FINGER)
 private val MONO_SMALL = TextStyle(fontFamily = NumberStyle.fontFamily, fontSize = 12.sp)
 
 @Composable
-private fun ConfidenceChip(c: Confidence) {
+private fun ConfidenceChip(card: EndpointCard) {
     val scheme = MaterialTheme.colorScheme
-    val (back, front, label) = when (c) {
+    if (card.kind == CardKind.INPUT_RANGE && card.confidence == Confidence.UNKNOWN) {
+        StatusBadge(
+            text = stringResource(R.string.hunt_badge),
+            containerColor = scheme.tertiaryContainer,
+            contentColor = scheme.onTertiaryContainer,
+        )
+        return
+    }
+    val (back, front, label) = when (card.confidence) {
         Confidence.PROVEN -> Triple(
             scheme.primaryContainer,
             scheme.onPrimaryContainer,
@@ -125,20 +141,16 @@ private fun ConfidenceChip(c: Confidence) {
             R.string.tour_tag_unknown,
         )
     }
-    Surface(color = back, contentColor = front, shape = RoundedCornerShape(8.dp)) {
-        Text(
-            stringResource(label),
-            Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-            style = MaterialTheme.typography.labelLarge,
-            maxLines = 1,
-            softWrap = false,
-        )
-    }
+    StatusBadge(stringResource(label), back, front)
 }
 
-/** Title with the Details button, then the confidence chip and the FACTS rows. */
 @Composable
-private fun CardHead(card: EndpointCard, onDetails: () -> Unit) {
+private fun CardHead(
+    card: EndpointCard,
+    challenge: CardChallengeSnapshot?,
+    onDetails: () -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(
             card.title,
@@ -152,17 +164,30 @@ private fun CardHead(card: EndpointCard, onDetails: () -> Unit) {
     }
     Row(
         Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        ConfidenceChip(card.confidence)
-        val facts =
-            card.factsRow?.let { stringResource(R.string.tour_facts, it) }
-                ?: stringResource(R.string.tour_no_facts)
+        ConfidenceChip(card)
+        if (challenge != null && challenge.total > 0 && card.kind != CardKind.INPUT_RANGE) {
+            val done = challenge.isComplete
+            val badgeBg = if (done) BenchColors.SuccessContainer else scheme.surfaceContainerHigh
+            val badgeFg = if (done) BenchColors.OnSuccessContainer else scheme.onSurfaceVariant
+            StatusBadge(
+                text = if (done) {
+                    "✓ ${stringResource(R.string.guided_card_done)}"
+                } else {
+                    stringResource(R.string.guided_card_progress, challenge.done, challenge.total)
+                },
+                containerColor = badgeBg,
+                contentColor = badgeFg,
+            )
+        }
+        val facts = card.factsRow?.let { stringResource(R.string.tour_facts, it) }
+            ?: stringResource(R.string.tour_no_facts)
         Text(
             facts,
             style = NumberStyle,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            color = scheme.onSurfaceVariant,
             maxLines = 1,
             softWrap = false,
         )
@@ -176,14 +201,11 @@ private fun reactionLabel(v: Verdict?): Int? = when (v) {
     null -> null
 }
 
-/**
- * Asked once, inline, and only after Try it: the answer goes on the tour and clears the output's
- * own pending question.
- */
 @Composable
-private fun Reaction(tour: EndpointTour, env: TryEnv) {
+private fun Reaction(tour: EndpointTour, env: TryEnv, onAnswered: () -> Unit) {
     val answer = { verdict: Verdict ->
         tour.answer(verdict, "")
+        onAnswered()
         when (verdict) {
             Verdict.WORKS -> env.outputs.answerChanged(true)
             Verdict.DOESNT -> env.outputs.answerChanged(false)
@@ -191,58 +213,79 @@ private fun Reaction(tour: EndpointTour, env: TryEnv) {
         }
     }
     Text(stringResource(R.string.reaction_question), style = MaterialTheme.typography.titleMedium)
-    ReactionRow(reactionLabel(tour.verdictNow), {
-        answer(Verdict.WORKS)
-    }, { answer(Verdict.DOESNT) }, { answer(Verdict.NOT_SURE) })
+    ReactionRow(
+        reactionLabel(tour.verdictNow),
+        { answer(Verdict.WORKS) },
+        { answer(Verdict.DOESNT) },
+        { answer(Verdict.NOT_SURE) },
+    )
 }
 
 @Composable
-private fun ReactionOrAnswer(tour: EndpointTour, env: TryEnv) {
+private fun ReactionOrAnswer(tour: EndpointTour, env: TryEnv, onAnswered: () -> Unit) {
     if (tour.reactionPending) {
-        Reaction(tour, env)
+        Reaction(tour, env, onAnswered)
         return
     }
     tour.verdictNow?.let { v ->
-        Text(
-            stringResource(
+        StatusBadge(
+            text = stringResource(
                 R.string.reaction_answered,
                 stringResource(checkNotNull(reactionLabel(v))),
             ),
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            containerColor = if (v == Verdict.WORKS) {
+                BenchColors.SuccessContainer
+            } else {
+                MaterialTheme.colorScheme.surfaceContainerHigh
+            },
+            contentColor = if (v == Verdict.WORKS) {
+                BenchColors.OnSuccessContainer
+            } else {
+                MaterialTheme.colorScheme.onSurface
+            },
         )
     }
 }
 
-/**
- * The main area of one card: no vertical scroll, so each part has to stay inside its declared
- * rows (see mainAreaOf). Everything long is in the Details sheet.
- */
+/** What a card's main area reads from the pad each frame, plus actions. */
+private class CardLive(
+    val readout: Readout?,
+    val challenge: CardChallengeSnapshot?,
+    val onResetGyro: () -> Unit,
+    val onDetails: () -> Unit,
+    val huntActions: HuntActions,
+    val onAnswered: () -> Unit,
+)
+
 @Composable
 private fun CardBody(tour: EndpointTour, card: EndpointCard, env: TryEnv, live: CardLive) {
+    val isHunt = card.kind == CardKind.INPUT_RANGE
     Column(
-        Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        CardHead(card, live.onDetails)
-        ReadoutArea(card, live.readout, routeOf(env.state), live.onResetGyro, compact = true)
-        TryPanel(card, env, tour::markTried, live.onDetails)
-        ReactionOrAnswer(tour, env)
+        CardHead(card, live.challenge, live.onDetails)
+        if (isHunt) {
+            SignalHuntPanel(live.challenge?.hunt, env.state, live.huntActions)
+        } else {
+            ReadoutArea(
+                card = card,
+                readout = live.readout,
+                route = routeOf(env.state),
+                onResetGyro = live.onResetGyro,
+                compact = true,
+                challenge = live.challenge,
+            )
+            TryPanel(card, env, tour::markTried, live.onDetails)
+        }
+        ReactionOrAnswer(tour, env, live.onAnswered)
         ExpectedLine(card.id, connectionOf(env.state))
     }
 }
 
-/** What a card's main area reads from the pad each frame, and the Details button. */
-private class CardLive(
-    val readout: Readout?,
-    val onResetGyro: () -> Unit,
-    val onDetails: () -> Unit,
-)
-
-/**
- * Everything too long for the main area: the rumble panel and the full motion readout where they
- * exist, every location line, the guess, and the other connections. It scrolls, and it is a
- * layer in the layout, not a dialog, so the pad's own events keep arriving.
- */
 @Composable
 private fun DetailsSheet(
     card: EndpointCard,
@@ -269,7 +312,7 @@ private fun DetailsSheet(
                 RumbleFullControls(env, onTried)
             }
             if (readoutKindOf(card) in FULL_READOUT_KINDS) {
-                ReadoutArea(card, live.readout, route, live.onResetGyro)
+                ReadoutArea(card, live.readout, route, live.onResetGyro, challenge = live.challenge)
             }
             val places = locationLines(
                 card,
@@ -277,8 +320,16 @@ private fun DetailsSheet(
                 route,
                 stringResource(R.string.tour_no_android_event),
             )
-            for (place in places) {
-                Text(place, style = NumberStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            InstrumentWell(Modifier.fillMaxWidth()) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    for (place in places) {
+                        Text(
+                            place,
+                            style = NumberStyle,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
             }
             Text(guessText(card, route), style = MaterialTheme.typography.bodyLarge)
             ExpectedHere(card.id, connectionOf(env.state))
@@ -286,8 +337,38 @@ private fun DetailsSheet(
     }
 }
 
-private val FULL_READOUT_KINDS = setOf(ReadoutKind.MOTION, ReadoutKind.FINGER)
-private const val TITLE_LINES_MAX = 2
+@Composable
+private fun TourProgressBar(connection: Connection, verified: Int, total: Int) {
+    val scheme = MaterialTheme.colorScheme
+    val ratio = if (total > 0) verified.toFloat() / total.toFloat() else 0f
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                stringResource(connection.labelRes),
+                style = MaterialTheme.typography.labelLarge,
+                color = scheme.primary,
+            )
+            Text(
+                stringResource(R.string.guided_verified_count, verified, total),
+                style = NumberStyle,
+                color = if (verified > 0) BenchColors.Success else scheme.onSurfaceVariant,
+            )
+        }
+        LinearProgressIndicator(
+            progress = { ratio.coerceIn(0f, 1f) },
+            modifier = Modifier.fillMaxWidth().height(4.dp),
+            color = BenchColors.Success,
+            trackColor = scheme.surfaceContainerHigh,
+        )
+    }
+}
 
 @Composable
 private fun SheetHandle(open: Boolean, onToggle: (Boolean) -> Unit) {
@@ -309,11 +390,8 @@ private fun SheetHandle(open: Boolean, onToggle: (Boolean) -> Unit) {
         verticalArrangement = Arrangement.Center,
     ) {
         Box(
-            Modifier.width(
-                HANDLE_WIDTH_DP.dp,
-            ).height(
-                HANDLE_HEIGHT_DP.dp,
-            ).background(MaterialTheme.colorScheme.outline, RoundedCornerShape(2.dp)),
+            Modifier.width(HANDLE_WIDTH_DP.dp).height(HANDLE_HEIGHT_DP.dp)
+                .background(MaterialTheme.colorScheme.outline, RoundedCornerShape(2.dp)),
         )
         Text(
             stringResource(R.string.tour_sheet_handle),
@@ -323,10 +401,6 @@ private fun SheetHandle(open: Boolean, onToggle: (Boolean) -> Unit) {
     }
 }
 
-/**
- * The trace rows for this card's endpoint, newest on top, with a switch for all rows. In the
- * layout, not a dialog, so the pad's own events keep arriving.
- */
 @Composable
 private fun LogSheet(lines: List<RowLines>, showAll: Boolean, onShowAll: (Boolean) -> Unit) {
     Surface(
@@ -367,24 +441,28 @@ private fun LogSheet(lines: List<RowLines>, showAll: Boolean, onShowAll: (Boolea
 @Composable
 private fun BottomBar(tour: EndpointTour) {
     val isOnCard = tour.current != null
-    Row(
-        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        QuietButton(tour::back, enabled = tour.index > 0) { OneLine(R.string.tour_back) }
-        Text(
-            stringResource(
-                R.string.tour_progress_short,
-                tour.number.coerceAtMost(tour.cards.size),
-                tour.cards.size,
-            ),
-            Modifier.weight(1f),
-            style = NumberStyle.copy(fontSize = MaterialTheme.typography.titleMedium.fontSize),
-            maxLines = 1,
-            softWrap = false,
-            textAlign = TextAlign.Center,
-        )
-        TonalButton(tour::next, enabled = isOnCard) { OneLine(R.string.tour_next) }
+    val scheme = MaterialTheme.colorScheme
+    Column(Modifier.fillMaxWidth().background(scheme.surfaceContainerLow)) {
+        HorizontalDivider(thickness = 1.dp, color = scheme.outlineVariant)
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            QuietButton(tour::back, enabled = tour.index > 0) { OneLine(R.string.tour_back) }
+            Text(
+                stringResource(
+                    R.string.tour_progress_short,
+                    tour.number.coerceAtMost(tour.cards.size),
+                    tour.cards.size,
+                ),
+                Modifier.weight(1f),
+                style = NumberStyle.copy(fontSize = MaterialTheme.typography.titleMedium.fontSize),
+                maxLines = 1,
+                softWrap = false,
+                textAlign = TextAlign.Center,
+            )
+            TonalButton(tour::next, enabled = isOnCard) { OneLine(R.string.tour_next) }
+        }
     }
 }
 
@@ -404,7 +482,6 @@ private fun Summary(tour: EndpointTour, onShare: () -> Unit) {
     }
 }
 
-/** A mic permission launcher that records on a yes and says why on a no. */
 @Composable
 private fun rememberMicTap(mic: AndroidMic): () -> Unit {
     val launcher =
@@ -416,12 +493,7 @@ private fun rememberMicTap(mic: AndroidMic): () -> Unit {
     }
 }
 
-/**
- * One page index for the pager, Next and Back: the tour's. A swipe settles on a page and tells the
- * tour; Next and Back change the tour and the pager follows. [onSwipe] fires only for a page the
- * tour did not already hold.
- */
-@OptIn(ExperimentalFoundationApi::class) // Pager is experimental in this foundation (BOM 2024.06)
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun SyncPager(tour: EndpointTour, pager: PagerState, onSwipe: () -> Unit) {
     val target = tour.index.coerceIn(0, tour.pageCount - 1)
@@ -436,7 +508,6 @@ private fun SyncPager(tour: EndpointTour, pager: PagerState, onSwipe: () -> Unit
     }
 }
 
-/** A chevron at an edge: more cards that way. Fades out instead of vanishing. */
 @Composable
 private fun EdgeChevron(isShown: Boolean, isRight: Boolean, modifier: Modifier) {
     val alpha by animateFloatAsState(
@@ -445,12 +516,11 @@ private fun EdgeChevron(isShown: Boolean, isRight: Boolean, modifier: Modifier) 
         label = "chevron",
     )
     if (alpha <= 0f) return
-    val arrow =
-        if (isRight) {
-            Icons.AutoMirrored.Filled.KeyboardArrowRight
-        } else {
-            Icons.AutoMirrored.Filled.KeyboardArrowLeft
-        }
+    val arrow = if (isRight) {
+        Icons.AutoMirrored.Filled.KeyboardArrowRight
+    } else {
+        Icons.AutoMirrored.Filled.KeyboardArrowLeft
+    }
     Icon(
         arrow,
         stringResource(if (isRight) R.string.chevron_next_cd else R.string.chevron_back_cd),
@@ -459,9 +529,6 @@ private fun EdgeChevron(isShown: Boolean, isRight: Boolean, modifier: Modifier) 
     )
 }
 
-private const val CHEVRON_SIZE_DP = 40
-
-/** What one page renders with: the state a card body needs, plus the pager lock and share. */
 private class GuidedPagesState(
     val env: TryEnv,
     val live: CardLive,
@@ -469,8 +536,7 @@ private class GuidedPagesState(
     val onShare: () -> Unit,
 )
 
-/** The pager's pages: the open card in full, the neighbours as a title while one is dragged in. */
-@OptIn(ExperimentalFoundationApi::class) // see SyncPager
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun GuidedPages(tour: EndpointTour, pager: PagerState, state: GuidedPagesState) {
     HorizontalPager(pager, Modifier.fillMaxSize(), userScrollEnabled = !state.isLocked) { page ->
@@ -480,21 +546,20 @@ private fun GuidedPages(tour: EndpointTour, pager: PagerState, state: GuidedPage
 
             page == tour.index -> CardBody(tour, card, state.env, state.live)
 
-            else ->
-                Text(
-                    card.title,
-                    Modifier.padding(16.dp),
-                    style = MaterialTheme.typography.headlineSmall,
-                )
+            else -> Text(
+                card.title,
+                Modifier.padding(16.dp),
+                style = MaterialTheme.typography.headlineSmall,
+            )
         }
     }
 }
 
 /**
- * The guided test on its own screen: one card per page, swiped or stepped with a fixed bottom
- * bar, the long text behind Details, and the log pulled up from a handle.
+ * Guided bench tour: interactive verification on every control, Signal Hunt bit-scope on unknown
+ * byte ranges, fast card jump/filter sheet, and pull-up trace log.
  */
-@OptIn(ExperimentalFoundationApi::class) // see SyncPager
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun GuidedScreen(
     session: PadSession,
@@ -511,15 +576,16 @@ fun GuidedScreen(
     val claim = rememberClaim(session)
     val micTap = rememberMicTap(mic)
     val claimTap = rememberClaimTap(session, mic, claim, view.state)
+    val usbTry = DirectUsbTry(session.usbAudio, session.usbDuplex)
+    SuppressSfxWhile(isAudioTestActive(mic, tone, claim, usbTry))
     val shareTitle = stringResource(R.string.debug_share)
     var sheetOpen by remember { mutableStateOf(false) }
     var showAll by remember { mutableStateOf(false) }
     var hasSwiped by remember { mutableStateOf(false) }
+    var jumpOpen by remember { mutableStateOf(false) }
     val card = tour.current
     var detailsOpen by remember(card?.id) { mutableStateOf(false) }
-    // opening the screen for the first time starts the walk; coming back keeps the place
     LaunchedEffect(tour) { if (!tour.isRunning && tour.answers.isEmpty()) tour.start() }
-    val usbTry = DirectUsbTry(session.usbAudio, session.usbDuplex)
     StopAudioTestsOnMove(mic, tone, claim, card, usbTry)
     val env = TryEnv(
         view.state,
@@ -541,35 +607,128 @@ fun GuidedScreen(
     }
     val pager = rememberPagerState(tour.index.coerceIn(0, tour.pageCount - 1)) { tour.pageCount }
     SyncPager(tour, pager) { hasSwiped = true }
-    val live = CardLive(pump.readout.value, pump::resetGyro) { detailsOpen = true }
+    val live = CardLive(
+        readout = pump.readout.value,
+        challenge = pump.challenge.value,
+        onResetGyro = pump::resetGyro,
+        onDetails = { detailsOpen = true },
+        huntActions = rememberHuntActions(tour, pump, actions),
+        onAnswered = { card?.let { pump.markCardComplete(it.id) } },
+    )
+    val chrome = GuidedChrome(
+        hasSwiped = hasSwiped,
+        detailsOpen = detailsOpen,
+        onDetailsOpen = { detailsOpen = it },
+        jumpOpen = jumpOpen,
+        onJumpOpen = { jumpOpen = it },
+        sheetOpen = sheetOpen,
+        onSheetOpen = { sheetOpen = it },
+        showAll = showAll,
+        onShowAll = { showAll = it },
+    )
+    val bundle = GuidedBundle(tour, pager, connection, pump, env, live, hub, share, actions.onUp)
+    GuidedScaffold(bundle, chrome)
+}
+
+private fun isAudioTestActive(
+    mic: AndroidMic,
+    tone: AndroidTone,
+    claim: ClaimUnderRecord,
+    usbTry: DirectUsbTry,
+): Boolean = mic.state is MicState.Recording ||
+    tone.state == ToneState.Playing ||
+    claim.state is ClaimState.Claimed ||
+    usbTry.solo?.state is DirectAudioState.Running ||
+    usbTry.duplex?.state is DuplexState.Running
+
+@Composable
+private fun rememberHuntActions(
+    tour: EndpointTour,
+    pump: FeedPump,
+    actions: ScreenActions,
+): HuntActions = remember(tour, pump, actions) {
+    HuntActions(
+        onReset = pump::resetCardChallenge,
+        onVerdict = { verdict, note ->
+            tour.answer(verdict, note)
+            tour.current?.let { pump.markCardComplete(it.id) }
+        },
+        onSwitchDirectUsb = actions.onSwitch,
+    )
+}
+
+private class GuidedChrome(
+    val hasSwiped: Boolean,
+    val detailsOpen: Boolean,
+    val onDetailsOpen: (Boolean) -> Unit,
+    val jumpOpen: Boolean,
+    val onJumpOpen: (Boolean) -> Unit,
+    val sheetOpen: Boolean,
+    val onSheetOpen: (Boolean) -> Unit,
+    val showAll: Boolean,
+    val onShowAll: (Boolean) -> Unit,
+)
+
+@OptIn(ExperimentalFoundationApi::class)
+private class GuidedBundle(
+    val tour: EndpointTour,
+    val pager: PagerState,
+    val connection: Connection,
+    val pump: FeedPump,
+    val env: TryEnv,
+    val live: CardLive,
+    val hub: dev.dsprobe.app.debug.DebugHub,
+    val share: () -> Unit,
+    val onUp: () -> Unit,
+)
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun GuidedScaffold(b: GuidedBundle, c: GuidedChrome) {
+    val card = b.tour.current
     Column(Modifier.fillMaxSize()) {
-        CloseBar(R.string.tour_title, R.string.tour_leave, actions.onUp)
-        ConnectionLine(connection)
+        CloseBar(R.string.tour_title, R.string.tour_leave, b.onUp) {
+            QuietButton({ c.onJumpOpen(!c.jumpOpen) }) { OneLine(R.string.guided_jump) }
+        }
+        TourProgressBar(b.connection, b.pump.completedCards.value.size, b.tour.cards.size)
         Box(Modifier.weight(1f).fillMaxWidth()) {
-            GuidedPages(tour, pager, GuidedPagesState(env, live, detailsOpen, share))
-            val page = pager.currentPage
+            val locked = c.detailsOpen || c.jumpOpen
+            GuidedPages(b.tour, b.pager, GuidedPagesState(b.env, b.live, locked, b.share))
+            val page = b.pager.currentPage
             EdgeChevron(
-                chevronNextShown(page, tour.pageCount, hasSwiped),
+                chevronNextShown(page, b.tour.pageCount, c.hasSwiped),
                 isRight = true,
-                Modifier.align(Alignment.CenterEnd),
+                Modifier.align(Alignment.BottomEnd).padding(8.dp),
             )
             EdgeChevron(
-                chevronBackShown(page, hasSwiped),
+                chevronBackShown(page, c.hasSwiped),
                 isRight = false,
-                Modifier.align(Alignment.CenterStart),
+                Modifier.align(Alignment.BottomStart).padding(8.dp),
             )
-            if (detailsOpen && card != null) {
-                DetailsSheet(card, env, live, tour::markTried) { detailsOpen = false }
+            if (c.detailsOpen && card != null) {
+                DetailsSheet(card, b.env, b.live, b.tour::markTried) { c.onDetailsOpen(false) }
+            }
+            if (c.jumpOpen) {
+                CardJumpSheet(
+                    tour = b.tour,
+                    completedIds = b.pump.completedCards.value,
+                    signalIds = b.pump.signalFoundCards.value,
+                    onPickIndex = { idx ->
+                        b.tour.goTo(idx)
+                        c.onJumpOpen(false)
+                    },
+                    onClose = { c.onJumpOpen(false) },
+                )
             }
         }
-        if (card != null) {
-            val rows = remember(pump.traceVersion.longValue) { hub.trace.rows }
-            SheetHandle(sheetOpen) { sheetOpen = it }
-            if (sheetOpen) {
-                LogSheet(sheetLines(rows, tour.seenNow, card, showAll), showAll) { showAll = it }
+        if (card != null && !c.jumpOpen) {
+            val rows = remember(b.pump.traceVersion.longValue) { b.hub.trace.rows }
+            SheetHandle(c.sheetOpen, c.onSheetOpen)
+            if (c.sheetOpen) {
+                LogSheet(sheetLines(rows, b.tour.seenNow, card, c.showAll), c.showAll, c.onShowAll)
             }
         }
-        BottomBar(tour)
+        BottomBar(b.tour)
     }
 }
 

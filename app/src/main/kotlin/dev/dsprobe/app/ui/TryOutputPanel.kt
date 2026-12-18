@@ -17,6 +17,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import dev.dsprobe.app.AppLimits
 import dev.dsprobe.app.R
+import dev.dsprobe.app.audio.SoundEffect
 import dev.dsprobe.app.output.OutputController
 import dev.dsprobe.app.output.OutputsShown
 import dev.dsprobe.app.output.PatternId
@@ -43,7 +44,7 @@ private val MUTE_MODES = listOf(
 
 @Composable
 private fun Chip(labelRes: Int, enabled: Boolean, onClick: () -> Unit) {
-    QuietButton(onClick, enabled = enabled) { OneLine(labelRes) }
+    QuietButton(onClick, enabled = enabled, sound = SoundEffect.OUTPUT_FIRE) { OneLine(labelRes) }
 }
 
 @Composable

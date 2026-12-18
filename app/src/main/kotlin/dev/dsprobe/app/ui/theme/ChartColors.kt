@@ -3,11 +3,10 @@ package dev.dsprobe.app.ui.theme
 import androidx.compose.ui.graphics.Color
 
 /**
- * The hues of the plotted axes. Chart data, not UI roles: every other colour comes from
- * MaterialTheme.colorScheme.
+ * Axis hues for sensor plots and directional bars, verified >= 6:1 on surfaceContainerHigh.
  */
 object ChartColors {
-    val AxisX = Color(0xFFFF6B6B)
-    val AxisY = Color(0xFF6BFF9E)
-    val AxisZ = Color(0xFF6BA8FF)
+    val AxisX = Color(0xFFFF7582)
+    val AxisY = Color(0xFF4ADE80)
+    val AxisZ = Color(0xFF60A5FA)
 }

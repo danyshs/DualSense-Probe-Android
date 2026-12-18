@@ -3,25 +3,43 @@ package dev.dsprobe.app.ui
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import dev.dsprobe.app.AppLimits
 import dev.dsprobe.app.R
+import dev.dsprobe.app.debug.AxisDirectionCue
+import dev.dsprobe.app.debug.MotionPoseTracker
+import dev.dsprobe.app.debug.accelAxisCues
+import dev.dsprobe.app.debug.dominantMotionSummary
+import dev.dsprobe.app.debug.gyroAxisCues
 import dev.dsprobe.app.live.Motion
 import dev.dsprobe.app.live.MotionUnit
 import dev.dsprobe.app.ui.theme.ChartColors
-import dev.dsprobe.app.ui.theme.NumberStyle
+import dev.dsprobe.app.ui.theme.CodeChipStyle
 
 private const val GYRO_SCALE_FLOOR = 1f // rad/s
 private const val ACCEL_SCALE_FLOOR = 4f // m/s2
+private const val PLOT_HEIGHT_DP = 56
+private const val PLOT_CORNER_PX = 8f
+private const val ZERO_LINE_ALPHA = 0.35f
+private const val TRACE_STROKE_PX = 2.8f
 
 private fun DrawScope.trace(
     history: List<Motion>,
@@ -34,55 +52,106 @@ private fun DrawScope.trace(
     var prev: Offset? = null
     for ((i, m) in history.withIndex()) {
         val point = Offset(i * step, size.height / 2f - pick(m) / scale * (size.height / 2f))
-        prev?.let { drawLine(color, it, point, strokeWidth = 3f) }
+        prev?.let { drawLine(color, it, point, strokeWidth = TRACE_STROKE_PX) }
         prev = point
     }
 }
 
-/** Three axes of one sensor as rolling lines, newest at the right, auto-scaled. */
 @Composable
-fun MotionTrace(
+private fun SensorSection(
     title: String,
     history: List<Motion>,
+    cues: List<AxisDirectionCue>,
     scaleFloor: Float,
-    modifier: Modifier = Modifier,
+    siUnitRes: Int,
 ) {
     val c = drawColors()
-    val scale = plotScale(history, scaleFloor)
+    val scheme = MaterialTheme.colorScheme
     val latest = history.lastOrNull()
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(title, color = c.textDim)
-        Canvas(Modifier.fillMaxWidth().height(72.dp)) {
-            drawRect(c.surfaceHigh, Offset.Zero, size)
+    val scale = plotScale(history, scaleFloor)
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(title, style = MaterialTheme.typography.titleSmall, color = c.textDim)
+            val unitLabel = when (latest?.unit) {
+                MotionUnit.RAW_COUNTS -> stringResource(R.string.motion_unit_raw)
+                MotionUnit.SI -> stringResource(siUnitRes)
+                null -> stringResource(R.string.motion_waiting)
+            }
+            Text(unitLabel, style = CodeChipStyle, color = scheme.onSurfaceVariant)
+        }
+        AxisDirectionList(cues)
+        Canvas(Modifier.fillMaxWidth().height(PLOT_HEIGHT_DP.dp)) {
+            val corner = CornerRadius(PLOT_CORNER_PX, PLOT_CORNER_PX)
+            drawRoundRect(c.surfaceHigh, Offset.Zero, size, corner)
+            drawLine(
+                c.outline.copy(alpha = ZERO_LINE_ALPHA),
+                Offset(0f, size.height / 2f),
+                Offset(size.width, size.height / 2f),
+                1f,
+            )
             trace(history, scale, ChartColors.AxisX) { it.x }
             trace(history, scale, ChartColors.AxisY) { it.y }
             trace(history, scale, ChartColors.AxisZ) { it.z }
+            drawRoundRect(c.outline, Offset.Zero, size, corner, style = Stroke(width = 1f))
         }
-        if (latest != null) {
+        if (latest != null && latest.unit == MotionUnit.RAW_COUNTS) {
             Text(
-                stringResource(
-                    R.string.motion_values,
-                    signed(latest.x),
-                    signed(latest.y),
-                    signed(latest.z),
-                ),
-                style = NumberStyle,
-                maxLines = 1,
-                softWrap = false,
+                stringResource(R.string.label_motion_raw),
+                style = MaterialTheme.typography.bodyMedium,
+                color = c.textDim,
             )
-            if (latest.unit == MotionUnit.RAW_COUNTS) {
-                Text(stringResource(R.string.label_motion_raw), color = c.textDim)
-            }
-        } else {
-            Text(stringResource(R.string.motion_none), color = c.textDim)
+        } else if (latest == null) {
+            Text(
+                stringResource(R.string.motion_none),
+                style = MaterialTheme.typography.bodyMedium,
+                color = c.textDim,
+            )
         }
     }
 }
 
+/** Live screen motion panel: 3D orientation stage plus directional X/Y/Z bars and rolling plots. */
 @Composable
 fun MotionTraces(ui: LiveUi, modifier: Modifier = Modifier) {
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        MotionTrace(stringResource(R.string.label_gyro), ui.feel.gyroHistory, GYRO_SCALE_FLOOR)
-        MotionTrace(stringResource(R.string.label_accel), ui.feel.accelHistory, ACCEL_SCALE_FLOOR)
+    val tracker = remember { MotionPoseTracker() }
+    var resetTick by remember { mutableIntStateOf(0) }
+    val gyro = ui.frame.state.gyro
+    val accel = ui.frame.state.accel
+    val pose = remember(ui.feel.nowMs, resetTick) {
+        if (resetTick >= 0) tracker.step(gyro, accel, ui.feel.nowMs) else error("unreachable")
+    }
+    val summary = dominantMotionSummary(gyro, accel)
+    val gyroScale = plotScale(ui.feel.gyroHistory, GYRO_SCALE_FLOOR)
+    val accelScale = plotScale(ui.feel.accelHistory, ACCEL_SCALE_FLOOR)
+    val gyroCues = gyroAxisCues(gyro, gyroScale)
+    val accelCues = accelAxisCues(accel, accelScale)
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Motion3dStage(
+            pose = pose,
+            mode = MotionStageMode.COMBINED,
+            statusText = summary,
+            onReset = {
+                tracker.reset()
+                resetTick += 1
+            },
+        )
+        SensorSection(
+            title = stringResource(R.string.label_gyro),
+            history = ui.feel.gyroHistory,
+            cues = gyroCues,
+            scaleFloor = GYRO_SCALE_FLOOR,
+            siUnitRes = R.string.motion_unit_rad_s,
+        )
+        SensorSection(
+            title = stringResource(R.string.label_accel),
+            history = ui.feel.accelHistory,
+            cues = accelCues,
+            scaleFloor = ACCEL_SCALE_FLOOR,
+            siUnitRes = R.string.motion_unit_m_s2,
+        )
     }
 }

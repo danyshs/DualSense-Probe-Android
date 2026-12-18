@@ -17,8 +17,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import dev.dsprobe.app.R
-import dev.dsprobe.app.audio.AndroidMic
-import dev.dsprobe.app.audio.AndroidTone
 import dev.dsprobe.app.audio.ClaimFlow
 import dev.dsprobe.app.audio.ClaimState
 import dev.dsprobe.app.audio.DirectAudioState
@@ -26,6 +24,7 @@ import dev.dsprobe.app.audio.DuplexInFlow
 import dev.dsprobe.app.audio.DuplexState
 import dev.dsprobe.app.audio.MicFailure
 import dev.dsprobe.app.audio.MicState
+import dev.dsprobe.app.audio.SoundEffect
 import dev.dsprobe.app.audio.ToneState
 import dev.dsprobe.app.debug.ANDROID_NO_HAPTICS
 import dev.dsprobe.app.debug.EndpointCard
@@ -35,8 +34,6 @@ import dev.dsprobe.app.debug.TryKind
 import dev.dsprobe.app.debug.directAudioKindOf
 import dev.dsprobe.app.debug.featureOf
 import dev.dsprobe.app.debug.fireChoice
-import dev.dsprobe.app.output.OutputController
-import dev.dsprobe.app.output.OutputsShown
 import dev.dsprobe.app.pad.Transport
 import dev.dsprobe.app.route.Feature
 import dev.dsprobe.app.route.Reduction
@@ -57,8 +54,12 @@ fun ReasonLine(text: String) {
 }
 
 @Composable
-private fun TryItButton(enabled: Boolean, onClick: () -> Unit) {
-    PrimaryButton(onClick, Modifier.fillMaxWidth(), enabled) {
+private fun TryItButton(
+    enabled: Boolean,
+    sound: SoundEffect? = SoundEffect.OUTPUT_FIRE,
+    onClick: () -> Unit,
+) {
+    PrimaryButton(onClick, Modifier.fillMaxWidth(), enabled, sound = sound) {
         Text(
             stringResource(R.string.tour_try_it),
             style = MaterialTheme.typography.titleMedium,
@@ -75,7 +76,6 @@ private fun muteOf(choice: TryChoice): MuteLed? = when (choice) {
     else -> null
 }
 
-// why a control is off: Android offers nothing for it, or there is no live route
 @Composable
 private fun OutputReason(lock: Reduction?, env: TryEnv) {
     if (lock != null) {
@@ -95,7 +95,12 @@ private fun RumbleTry(env: TryEnv, onTried: () -> Unit, onMore: () -> Unit) {
         onTried()
     }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        PrimaryButton({ fire(TryChoice.RUMBLE_BOTH) }, Modifier.weight(1f), enabled) {
+        PrimaryButton(
+            { fire(TryChoice.RUMBLE_BOTH) },
+            Modifier.weight(1f),
+            enabled,
+            sound = SoundEffect.OUTPUT_FIRE,
+        ) {
             OneLine(R.string.tour_try_it)
         }
         QuietButton({ fire(TryChoice.RUMBLE_STOP) }, Modifier.weight(1f), enabled) {
@@ -108,10 +113,7 @@ private fun RumbleTry(env: TryEnv, onTried: () -> Unit, onMore: () -> Unit) {
     LaunchedEffect(isRumbling) { if (isRumbling) onTried() }
 }
 
-/**
- * The Outputs screen's rumble panel with every pattern as a button that plays at once. The
- * question comes once something is rumbling. Lives in the Details sheet of the rumble card.
- */
+/** Full rumble controls in the Details sheet, playing patterns immediately on tap. */
 @Composable
 fun RumbleFullControls(env: TryEnv, onTried: () -> Unit) {
     val lock = env.locked.firstOrNull { it.feature == Feature.RUMBLE }
@@ -140,10 +142,7 @@ private fun OutputTry(kind: TryKind, choices: List<TryChoice>, env: TryEnv, onTr
 
         TryKind.MUTE_LED -> Segmented(
             choices.map { it to it.labelRes },
-            choices.firstOrNull {
-                muteOf(it) ==
-                    env.shown.muteLed
-            },
+            choices.firstOrNull { muteOf(it) == env.shown.muteLed },
             enabled,
             fire,
         )
@@ -157,9 +156,11 @@ private fun OutputTry(kind: TryKind, choices: List<TryChoice>, env: TryEnv, onTr
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             for (choice in choices) {
-                QuietButton({
-                    fire(choice)
-                }, enabled = enabled) { OneLine(choice.labelRes) }
+                QuietButton(
+                    { fire(choice) },
+                    enabled = enabled,
+                    sound = SoundEffect.OUTPUT_FIRE,
+                ) { OneLine(choice.labelRes) }
             }
         }
     }
@@ -185,10 +186,7 @@ private fun MicStatus(state: MicState) {
             ReasonLine(stringResource(R.string.mic_recording, seconds))
             LinearProgressIndicator(
                 { state.level },
-                Modifier.fillMaxWidth().semantics {
-                    contentDescription =
-                        meter
-                },
+                Modifier.fillMaxWidth().semantics { contentDescription = meter },
             )
         }
 
@@ -222,7 +220,7 @@ private fun DirectUsbAudioTry(kind: TryKind, env: TryEnv, onTried: () -> Unit) {
         ReasonLine(stringResource(R.string.tour_no_route))
         return
     }
-    TryItButton(true) { audio.start(audioKind) }
+    TryItButton(true, sound = null) { audio.start(audioKind) }
     DirectAudioStatus(audio.state)
     LaunchedEffect(audio.state) { if (audio.state is DirectAudioState.Running) onTried() }
 }
@@ -286,14 +284,12 @@ private fun AudioTry(kind: TryKind, env: TryEnv, onTried: () -> Unit) {
         return
     }
     if (kind == TryKind.MIC) {
-        TryItButton(true, env.taps.onMic)
+        TryItButton(true, sound = null, onClick = env.taps.onMic)
         MicStatus(env.mic.state)
-        // the question is asked only once the recording really started, not when the permission was
-        // refused
         LaunchedEffect(env.mic.state) { if (env.mic.state is MicState.Recording) onTried() }
         return
     }
-    TryItButton(true) { env.tone.play(quiet = kind == TryKind.HEADPHONES) }
+    TryItButton(true, sound = null) { env.tone.play(quiet = kind == TryKind.HEADPHONES) }
     ToneStatus(env.tone.state)
     LaunchedEffect(env.tone.state) { if (env.tone.state == ToneState.Playing) onTried() }
 }
@@ -310,7 +306,7 @@ private fun ClaimTry(env: TryEnv, onTried: () -> Unit) {
         ReasonLine(stringResource(R.string.claim_needs_usb))
         return
     }
-    TryItButton(true, env.taps.onClaim)
+    TryItButton(true, sound = null, onClick = env.taps.onClaim)
     MicStatus(env.mic.state)
     ClaimStatus(env.claim.state)
     LaunchedEffect(env.claim.state) { if (env.claim.state is ClaimState.Claimed) onTried() }
@@ -354,7 +350,7 @@ private fun DuplexTry(env: TryEnv, onTried: () -> Unit) {
         ReasonLine(stringResource(R.string.tour_no_route))
         return
     }
-    TryItButton(true) { duplex.start() }
+    TryItButton(true, sound = null) { duplex.start() }
     DuplexStatus(duplex.state)
     LaunchedEffect(duplex.state) { if (duplex.state is DuplexState.Running) onTried() }
 }
@@ -393,10 +389,7 @@ private fun DuplexStatus(state: DuplexState) {
     }
 }
 
-/**
- * The card's Try it: the big button and its variants, or the stated reason there is nothing to
- * fire.
- */
+/** The card's Try it panel: active output/audio triggers, or a stated reason. */
 @Composable
 fun TryPanel(card: EndpointCard, env: TryEnv, onTried: () -> Unit, onMore: () -> Unit) {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {

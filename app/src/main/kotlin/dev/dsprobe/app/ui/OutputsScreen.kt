@@ -1,16 +1,24 @@
 package dev.dsprobe.app.ui
 
-import androidx.annotation.StringRes
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
@@ -22,47 +30,43 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameMillis
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import dev.dsprobe.app.R
-import dev.dsprobe.app.debug.OutputsSheet
-import dev.dsprobe.app.debug.sheetAfterTap
-import dev.dsprobe.app.debug.sheetOfSection
+import dev.dsprobe.app.audio.LocalSfx
+import dev.dsprobe.app.audio.SoundEffect
 import dev.dsprobe.app.live.LiveState
 import dev.dsprobe.app.output.OutputController
+import dev.dsprobe.app.output.OutputsShown
+import dev.dsprobe.app.pad.Transport
 import dev.dsprobe.app.route.Feature
 import dev.dsprobe.app.route.Reduction
 import dev.dsprobe.app.route.Route
+import dev.dsprobe.app.route.RouteState
 import dev.dsprobe.pad.Limits
 import dev.dsprobe.pad.MuteLed
+import dev.dsprobe.pad.Rgb
 
-@Composable
-private fun LockNote(reduction: Reduction) {
-    val reason = reasonText(reduction)
-    Text(
-        stringResource(R.string.locked_reason, reason),
-        style = MaterialTheme.typography.bodyMedium,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
-}
+private val SWATCH_CHIP_SHAPE = RoundedCornerShape(8.dp)
+private val PREVIEW_CARD_SHAPE = RoundedCornerShape(12.dp)
+private const val SWATCH_DOT_DP = 14
 
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun PlayerLedSection(enabled: Boolean, mask: Int, outputs: OutputController) {
-    PlayerLedDots(mask, enabled, outputs::setPlayerLeds)
-    // buttons keep their natural width and the row wraps, so no label ever breaks
-    FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        QuietButton({ outputs.setPlayerLeds(0) }, enabled = enabled) { OneLine(R.string.leds_off) }
-        QuietButton({
-            outputs.setPlayerLeds(Limits.PLAYER_LED_MASK_MAX)
-        }, enabled = enabled) { OneLine(R.string.leds_all) }
-    }
-}
+private data class LightbarPreset(val labelRes: Int, val rgb: Rgb)
+
+private val LIGHTBAR_PRESETS = listOf(
+    LightbarPreset(R.string.try_red, Rgb(255u, 0u, 0u)),
+    LightbarPreset(R.string.try_green, Rgb(0u, 255u, 0u)),
+    LightbarPreset(R.string.try_blue, Rgb(0u, 80u, 255u)),
+    LightbarPreset(R.string.outputs_cyan, Rgb(0u, 224u, 255u)),
+    LightbarPreset(R.string.outputs_amber, Rgb(255u, 170u, 0u)),
+    LightbarPreset(R.string.try_white, Rgb(255u, 255u, 255u)),
+    LightbarPreset(R.string.leds_off, Rgb(0u, 0u, 0u)),
+)
 
 private val MUTE_MODES = listOf(
     MuteLed.OFF to R.string.mute_off,
@@ -70,170 +74,154 @@ private val MUTE_MODES = listOf(
     MuteLed.PULSE to R.string.mute_pulse,
 )
 
-@Composable
-private fun MuteLedSection(enabled: Boolean, current: MuteLed, outputs: OutputController) {
-    Segmented(MUTE_MODES, current, enabled, outputs::setMuteLed)
-}
+private data class OutputGroupSpec(val feature: Feature, val titleRes: Int)
 
-/**
- * One output section as one compact row: a tap opens the section's panel in a sheet; a locked
- * section shows its reason and opens nothing.
- */
+private val OUTPUT_GROUPS = listOf(
+    OutputGroupSpec(Feature.LIGHTBAR, R.string.section_lightbar),
+    OutputGroupSpec(Feature.RUMBLE, R.string.section_rumble),
+    OutputGroupSpec(Feature.PLAYER_LEDS, R.string.section_player_leds),
+    OutputGroupSpec(Feature.MUTE_LED, R.string.section_mute_led),
+    OutputGroupSpec(Feature.ADAPTIVE_TRIGGERS, R.string.section_triggers),
+)
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SectionRow(
-    @StringRes titleRes: Int,
-    section: OutputsSheet,
-    reason: Reduction?,
-    sheet: OutputsSheet?,
-    onSheet: (OutputsSheet?) -> Unit,
-) {
-    // the one shared gate: a locked row shows its reason and opens nothing, ever
-    val open = sheetOfSection(section, reason != null)
-    Card(
-        Modifier.fillMaxWidth().heightIn(min = TOUCH_TARGET_DP.dp).then(
-            if (open != null) {
-                Modifier.clickable(role = Role.Button) { onSheet(sheetAfterTap(sheet, open)) }
-            } else {
-                Modifier
-            },
-        ),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainer,
-        ),
-    ) {
-        Column(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+private fun LightbarPresetRow(enabled: Boolean, outputs: OutputController) {
+    val scheme = MaterialTheme.colorScheme
+    val sfx = LocalSfx.current
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            stringResource(R.string.outputs_presets_label),
+            style = MaterialTheme.typography.labelLarge,
+            color = scheme.onSurfaceVariant,
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text(
-                stringResource(titleRes),
-                style = MaterialTheme.typography.titleMedium,
-                maxLines = 1,
-                softWrap = false,
-            )
-            reason?.let { LockNote(it) }
+            for (preset in LIGHTBAR_PRESETS) {
+                val color = Color(
+                    preset.rgb.r.toInt(),
+                    preset.rgb.g.toInt(),
+                    preset.rgb.b.toInt(),
+                )
+                Row(
+                    modifier = Modifier
+                        .heightIn(min = TOUCH_TARGET_DP.dp)
+                        .clip(SWATCH_CHIP_SHAPE)
+                        .background(scheme.surfaceContainerHigh)
+                        .border(1.dp, scheme.outline, SWATCH_CHIP_SHAPE)
+                        .clickable(enabled = enabled, role = Role.Button) {
+                            sfx.play(SoundEffect.OUTPUT_FIRE)
+                            outputs.setLightbar(preset.rgb)
+                            outputs.flushLightbar()
+                        }
+                        .padding(horizontal = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        Modifier
+                            .size(SWATCH_DOT_DP.dp)
+                            .clip(CircleShape)
+                            .background(color)
+                            .border(1.dp, scheme.outline, CircleShape),
+                    )
+                    Text(
+                        stringResource(preset.labelRes),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (enabled) scheme.onSurface else scheme.onSurfaceVariant,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
         }
     }
 }
 
-/** The five output sections, one row each; [reasons] holds the locked ones with their reasons. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SectionRows(
-    reasons: Map<Feature, Reduction>,
-    sheet: OutputsSheet?,
-    onSheet: (OutputsSheet?) -> Unit,
-) {
-    SectionRow(
-        R.string.section_lightbar,
-        OutputsSheet.LIGHTBAR,
-        reasons[Feature.LIGHTBAR],
-        sheet,
-        onSheet,
-    )
-    SectionRow(
-        R.string.section_rumble,
-        OutputsSheet.RUMBLE,
-        reasons[Feature.RUMBLE],
-        sheet,
-        onSheet,
-    )
-    SectionRow(
-        R.string.section_player_leds,
-        OutputsSheet.PLAYER_LEDS,
-        reasons[Feature.PLAYER_LEDS],
-        sheet,
-        onSheet,
-    )
-    SectionRow(
-        R.string.section_mute_led,
-        OutputsSheet.MUTE_LED,
-        reasons[Feature.MUTE_LED],
-        sheet,
-        onSheet,
-    )
-    SectionRow(
-        R.string.section_triggers,
-        OutputsSheet.TRIGGERS,
-        reasons[Feature.ADAPTIVE_TRIGGERS],
-        sheet,
-        onSheet,
-    )
+private fun PlayerLedSection(enabled: Boolean, mask: Int, outputs: OutputController) {
+    PlayerLedDots(mask, enabled, outputs::setPlayerLeds)
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        QuietButton(
+            { outputs.setPlayerLeds(0) },
+            enabled = enabled,
+            sound = SoundEffect.OUTPUT_FIRE,
+        ) {
+            OneLine(R.string.leds_off)
+        }
+        QuietButton(
+            { outputs.setPlayerLeds(Limits.PLAYER_LED_MASK_MAX) },
+            enabled = enabled,
+            sound = SoundEffect.OUTPUT_FIRE,
+        ) { OneLine(R.string.leds_all) }
+    }
 }
 
-/**
- * The sheet one section row opened, holding the same panel composable the section always had.
- * ColumnScope: the sheet takes the rest of the screen's height.
- */
 @Composable
-private fun ColumnScope.SheetPanel(
-    open: OutputsSheet,
-    view: RouteView,
+private fun OutputControlsFor(
+    feature: Feature,
+    enabled: Boolean,
     ui: LiveUi,
+    shown: OutputsShown,
     outputs: OutputController,
 ) {
-    val state = view.state
-    val shown = view.shown
-    val lockedFeatures = view.locked.map { it.feature }.toSet()
-    fun usable(f: Feature) = canSendOutputs(state) && f !in lockedFeatures
-    when (open) {
-        OutputsSheet.OS_REPORTS -> PanelSheet(stringResource(R.string.os_reports_button)) {
-            AnswerCard(shown, routeOf(state) == Route.ANDROID, outputs)
+    when (feature) {
+        Feature.LIGHTBAR -> {
+            LightbarPresetRow(enabled, outputs)
+            ColourPicker(enabled, shown.lightbar, outputs::setLightbar, outputs::flushLightbar)
         }
 
-        OutputsSheet.LIGHTBAR -> PanelSheet(stringResource(R.string.section_lightbar)) {
-            ColourPicker(
-                usable(Feature.LIGHTBAR),
-                shown.lightbar,
-                outputs::setLightbar,
-                outputs::flushLightbar,
-            )
-        }
+        Feature.RUMBLE -> RumbleSection(enabled, shown, outputs)
 
-        OutputsSheet.RUMBLE -> PanelSheet(stringResource(R.string.section_rumble)) {
-            RumbleSection(usable(Feature.RUMBLE), shown, outputs)
-        }
+        Feature.PLAYER_LEDS -> PlayerLedSection(enabled, shown.playerLeds, outputs)
 
-        OutputsSheet.PLAYER_LEDS -> PanelSheet(
-            stringResource(R.string.section_player_leds),
-        ) {
-            PlayerLedSection(usable(Feature.PLAYER_LEDS), shown.playerLeds, outputs)
-        }
+        Feature.MUTE_LED -> Segmented(MUTE_MODES, shown.muteLed, enabled, outputs::setMuteLed)
 
-        OutputsSheet.MUTE_LED -> PanelSheet(stringResource(R.string.section_mute_led)) {
-            MuteLedSection(usable(Feature.MUTE_LED), shown.muteLed, outputs)
-        }
+        Feature.ADAPTIVE_TRIGGERS -> TriggerSection(enabled, ui, shown.r2, shown.l2, outputs)
 
-        OutputsSheet.TRIGGERS -> PanelSheet(stringResource(R.string.section_triggers)) {
-            TriggerSection(
-                usable(Feature.ADAPTIVE_TRIGGERS),
-                ui,
-                shown.r2,
-                shown.l2,
-                outputs,
-            )
-        }
+        else -> Unit
     }
 }
 
-/** The OS-reports button, the five section rows and whichever sheet one of them opened. */
 @Composable
-private fun SectionsAndSheets(view: RouteView, ui: LiveUi, outputs: OutputController) {
-    var sheet by remember { mutableStateOf<OutputsSheet?>(null) }
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        QuietButton({ sheet = sheetAfterTap(sheet, OutputsSheet.OS_REPORTS) }) {
-            OneLine(R.string.os_reports_button)
+private fun LockedOutputCard(
+    spec: OutputGroupSpec,
+    lock: Reduction,
+    ui: LiveUi,
+    shown: OutputsShown,
+    outputs: OutputController,
+) {
+    var expanded by remember(spec.feature) { mutableStateOf(false) }
+    val scheme = MaterialTheme.colorScheme
+    SectionCard(
+        title = stringResource(spec.titleRes),
+        trailing = {
+            StatusBadge("Locked", scheme.surfaceContainerHigh, scheme.onSurfaceVariant)
+        },
+    ) {
+        Text(
+            stringResource(R.string.locked_reason, reasonText(lock)),
+            style = MaterialTheme.typography.bodyMedium,
+            color = scheme.onSurfaceVariant,
+        )
+        QuietButton({ expanded = !expanded }) {
+            OneLine(if (expanded) R.string.outputs_locked_hide else R.string.outputs_locked_show)
         }
-        SectionRows(view.locked.associate { it.feature to it }, sheet) { sheet = it }
-        val open = sheet
-        if (open != null) {
-            SheetPanel(open, view, ui, outputs)
+        if (expanded) {
+            OutputControlsFor(spec.feature, enabled = false, ui, shown, outputs)
         }
     }
 }
 
 /**
- * Every output the route can drive, one row per section: a control Android offers nothing for
- * stays visible with its reason, and every panel opens in a sheet behind its row.
+ * Outputs bench: available controls sit at the top ready to drive; outputs Android offers no API
+ * for stay present below in compact expandable cards so they never drown out working controls.
  */
 @Composable
 fun OutputsScreen(
@@ -246,16 +234,57 @@ fun OutputsScreen(
     LaunchedEffect(outputs) {
         while (true) withFrameMillis { outputs.tick() }
     }
-    val lockedFeatures = view.locked.map { it.feature }.toSet()
-    Column(Modifier.fillMaxSize()) {
-        TopBar(R.string.open_outputs, actions.onUp)
+    val state = view.state
+    val shown = view.shown
+    val canSend = canSendOutputs(state)
+    val reasons = view.locked.associate { it.feature to it }
+    val (lockedGroups, availableGroups) = OUTPUT_GROUPS.partition { it.feature in reasons }
+    val scheme = MaterialTheme.colorScheme
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+        TopBar(R.string.open_outputs)
         HeaderStrip(view, ui.frame.state.battery, ui.frame.state.headphonesIn, actions)
         Column(
-            Modifier.weight(1f).padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            ControllerDrawing(ui, lockedFeatures, view.shown)
-            SectionsAndSheets(view, ui, outputs)
+            Card(
+                Modifier.fillMaxWidth(),
+                shape = PREVIEW_CARD_SHAPE,
+                border = BorderStroke(1.dp, scheme.outlineVariant),
+                colors = CardDefaults.cardColors(containerColor = scheme.surfaceContainer),
+            ) {
+                Column(
+                    Modifier.fillMaxWidth().padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    ControllerDrawing(ui, reasons.keys, shown)
+                    AnswerCard(shown, routeOf(state) == Route.ANDROID, outputs)
+                }
+            }
+            for (spec in availableGroups) {
+                SectionCard(stringResource(spec.titleRes)) {
+                    OutputControlsFor(spec.feature, canSend, ui, shown, outputs)
+                }
+            }
+            if (lockedGroups.isNotEmpty()) {
+                Text(
+                    stringResource(R.string.outputs_locked_heading, lockedGroups.size),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = scheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+                val canSwitchUsb = state is RouteState.AndroidMode &&
+                    state.pad.transport == Transport.USB
+                if (canSwitchUsb) {
+                    TonalButton(actions.onSwitch, Modifier.fillMaxWidth()) {
+                        OneLine(R.string.switch_to_direct_usb)
+                    }
+                }
+                for (spec in lockedGroups) {
+                    val lock = checkNotNull(reasons[spec.feature])
+                    LockedOutputCard(spec, lock, ui, shown, outputs)
+                }
+            }
         }
     }
 }

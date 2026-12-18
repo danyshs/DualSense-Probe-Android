@@ -13,6 +13,7 @@ import dev.dsprobe.app.CrashHandler
 import dev.dsprobe.app.audio.DirectAudio
 import dev.dsprobe.app.audio.DirectAudioKind
 import dev.dsprobe.app.audio.DuplexAudio
+import dev.dsprobe.app.audio.SoundEffects
 import dev.dsprobe.app.debug.CLAIM_CARD_ID
 import dev.dsprobe.app.debug.DUPLEX_CARD_ID
 import dev.dsprobe.app.debug.DebugHub
@@ -57,6 +58,7 @@ class PadSession(context: Context) : RouteHost {
     val outputs =
         OutputController(::liveRoute, SystemClock::uptimeMillis, ::logWarn, ::noteChangedAnswer)
     val debug = DebugHub(feed)
+    val sfx = SoundEffects(context, ::logWarn)
 
     // the developer's "did it change?" goes into the trace next to what Android said
     private fun noteChangedAnswer(ask: PendingAsk, changed: Boolean) {

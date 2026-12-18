@@ -22,6 +22,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import dev.dsprobe.app.AppLimits
 import dev.dsprobe.app.R
+import dev.dsprobe.app.audio.SoundEffect
 import dev.dsprobe.app.output.OutputController
 import dev.dsprobe.app.output.OutputsShown
 import dev.dsprobe.app.output.PatternId
@@ -177,7 +178,7 @@ private fun Patterns(
         steps = DURATION_SLIDER_STEPS,
     )
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        TonalButton({ play(inputs.pattern) }, enabled = enabled) {
+        TonalButton({ play(inputs.pattern) }, enabled = enabled, sound = SoundEffect.OUTPUT_FIRE) {
             Text(stringResource(R.string.rumble_play), maxLines = 1, softWrap = false)
         }
         QuietButton({

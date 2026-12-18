@@ -13,6 +13,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import dev.dsprobe.app.AppLimits
 import dev.dsprobe.app.R
+import dev.dsprobe.app.audio.SoundEffect
 import dev.dsprobe.app.output.OutputController
 import dev.dsprobe.app.output.TriggerShown
 import dev.dsprobe.app.ui.theme.NumberStyle
@@ -66,7 +67,7 @@ private fun TriggerRow(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TonalButton({
                     outputs.pressTrigger(isRight)
-                }, enabled = enabled) {
+                }, enabled = enabled, sound = SoundEffect.OUTPUT_FIRE) {
                     Text(stringResource(R.string.trigger_resist), maxLines = 1, softWrap = false)
                 }
                 QuietButton({

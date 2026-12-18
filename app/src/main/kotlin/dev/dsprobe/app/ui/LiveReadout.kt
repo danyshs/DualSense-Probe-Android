@@ -1,10 +1,14 @@
 package dev.dsprobe.app.ui
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -13,16 +17,18 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextMeasurer
@@ -36,14 +42,20 @@ import dev.dsprobe.app.R
 import dev.dsprobe.app.debug.Axis
 import dev.dsprobe.app.debug.BarOrientation
 import dev.dsprobe.app.debug.ButtonState
+import dev.dsprobe.app.debug.CardChallengeSnapshot
 import dev.dsprobe.app.debug.EndpointCard
 import dev.dsprobe.app.debug.PILL_FONT_SP_TABLE
 import dev.dsprobe.app.debug.Readout
 import dev.dsprobe.app.debug.ReadoutKind
+import dev.dsprobe.app.debug.StickDir
+import dev.dsprobe.app.debug.accelAxisCues
 import dev.dsprobe.app.debug.axisText
 import dev.dsprobe.app.debug.barOrientation
+import dev.dsprobe.app.debug.dominantMotionSummary
+import dev.dsprobe.app.debug.gyroAxisCues
 import dev.dsprobe.app.debug.pillPlace
 import dev.dsprobe.app.debug.pillRows
+import dev.dsprobe.app.debug.poseFromReadout
 import dev.dsprobe.app.debug.readoutKindOf
 import dev.dsprobe.app.debug.triggerText
 import dev.dsprobe.app.live.Frame
@@ -52,22 +64,37 @@ import dev.dsprobe.app.live.MotionUnit
 import dev.dsprobe.app.live.PadState
 import dev.dsprobe.app.live.TouchPoint
 import dev.dsprobe.app.route.Route
+import dev.dsprobe.app.ui.theme.BenchColors
 import dev.dsprobe.app.ui.theme.ChartColors
+import dev.dsprobe.app.ui.theme.CodeChipStyle
 import dev.dsprobe.app.ui.theme.NumberStyle
+import dev.dsprobe.pad.Button
+import dev.dsprobe.pad.Dpad
 import kotlin.math.abs
 
-private val BIG_NUMBER = NumberStyle.copy(fontSize = 36.sp, fontWeight = FontWeight.Bold)
-private val LINE_NUMBER = NumberStyle.copy(fontSize = 24.sp, fontWeight = FontWeight.Bold)
+private val BIG_NUMBER = NumberStyle.copy(fontSize = 32.sp, fontWeight = FontWeight.Bold)
+private val LINE_NUMBER = NumberStyle.copy(fontSize = 22.sp, fontWeight = FontWeight.Bold)
+private val KEYCAP_SHAPE = RoundedCornerShape(10.dp)
+private val MILESTONE_SHAPE = RoundedCornerShape(6.dp)
+private val COMPASS_SHAPE = RoundedCornerShape(8.dp)
 private const val BAR_THICKNESS_DP = 16
-private const val BAR_LENGTH_DP = 120
-private const val BAR_WIDTH_DP = 32
+private const val BAR_LENGTH_DP = 112
+private const val BAR_WIDTH_DP = 30
+private const val BAR_CORNER_PX = 6f
 private const val CENTRE_LINE_PX = 2f
-private const val PILL_HEIGHT_DP = 48
-private const val PILL_SIDE_PAD_DP = 4
+private const val KEYCAP_HEIGHT_DP = 46
+private const val COMPASS_CELL_DP = 42
+private const val PILL_SIDE_PAD_DP = 10
 private const val CENTRE_RATIO = 0.5f
-private const val TOUCH_CENTRE = 0.5f // a touch is 0..1 across the pad; a bar runs -1..1
+private const val TOUCH_CENTRE = 0.5f
 
-/** The card's live readout, or nothing for a card the pad reports nothing live for. */
+private val COMPASS_GRID = listOf(
+    listOf(Dpad.NW, Dpad.N, Dpad.NE),
+    listOf(Dpad.W, Dpad.NONE, Dpad.E),
+    listOf(Dpad.SW, Dpad.S, Dpad.SE),
+)
+
+/** The card's live readout, enriched with gamified per-card verification milestones. */
 @Composable
 fun ReadoutArea(
     card: EndpointCard,
@@ -75,6 +102,7 @@ fun ReadoutArea(
     route: Route,
     onResetGyro: () -> Unit,
     compact: Boolean = false,
+    challenge: CardChallengeSnapshot? = null,
 ) {
     val kind = readoutKindOf(card)
     if (kind == ReadoutKind.NONE) return
@@ -85,6 +113,12 @@ fun ReadoutArea(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
+    if (card.id == "in.dpad" && readout is Readout.Lines) {
+        val current =
+            Dpad.entries.firstOrNull { it.name == readout.lines.firstOrNull() } ?: Dpad.NONE
+        DpadCompassReadout(current, challenge?.seenDpad.orEmpty())
+        return
+    }
     when (readout) {
         null -> Text(
             stringResource(
@@ -93,15 +127,15 @@ fun ReadoutArea(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
 
-        is Readout.Stick -> StickReadout(readout, route)
+        is Readout.Stick -> StickReadout(readout, route, challenge)
 
-        is Readout.Trigger -> TriggerReadout(readout, route)
+        is Readout.Trigger -> TriggerReadout(readout, route, challenge)
 
-        is Readout.Buttons -> ButtonsReadout(readout, compact)
+        is Readout.Buttons -> ButtonsReadout(card, readout, compact, challenge)
 
         is Readout.Bars -> MotionReadout(readout, card.id == "in.accel", onResetGyro, compact)
 
-        is Readout.Finger -> FingerReadout(readout, route, compact)
+        is Readout.Finger -> FingerReadout(readout, route, compact, challenge)
 
         is Readout.Lines -> for (line in readout.lines) {
             Text(line, style = LINE_NUMBER, maxLines = 1, softWrap = false)
@@ -111,7 +145,6 @@ fun ReadoutArea(
     }
 }
 
-/** One bar: [control] says which way it runs; a positive value goes right or down. */
 private class AxisBar(
     val control: String,
     val label: String,
@@ -121,7 +154,8 @@ private class AxisBar(
 )
 
 private fun DrawScope.centredBar(c: DrawColors, bar: AxisBar, isVertical: Boolean) {
-    drawRect(c.surfaceHigh, Offset.Zero, size)
+    val corner = CornerRadius(BAR_CORNER_PX, BAR_CORNER_PX)
+    drawRoundRect(c.surfaceHigh, Offset.Zero, size, corner)
     val length = if (isVertical) size.height else size.width
     val half = length * CENTRE_RATIO
     val reach = (bar.value / bar.scale).coerceIn(-1f, 1f) * half
@@ -133,6 +167,7 @@ private fun DrawScope.centredBar(c: DrawColors, bar: AxisBar, isVertical: Boolea
         drawRect(bar.colour, Offset(from, 0f), Size(abs(reach), size.height))
         drawRect(c.outline, Offset(half, 0f), Size(CENTRE_LINE_PX, size.height))
     }
+    drawRoundRect(c.outline, Offset.Zero, size, corner, style = Stroke(1f))
 }
 
 @Composable
@@ -160,18 +195,40 @@ private fun HorizontalBar(bar: AxisBar) {
     }
 }
 
-/** The bars of one control: up-and-down ones side by side, left-and-right ones stacked under. */
 @Composable
 private fun AxesBars(bars: List<AxisBar>, modifier: Modifier = Modifier) {
     val vertical = bars.filter { barOrientation(it.control) == BarOrientation.VERTICAL }
     val horizontal = bars.filter { barOrientation(it.control) == BarOrientation.HORIZONTAL }
     Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (vertical.isNotEmpty()) {
-            Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
                 for (bar in vertical) VerticalBar(bar)
             }
         }
         for (bar in horizontal) HorizontalBar(bar)
+    }
+}
+
+@Composable
+private fun MilestoneChip(label: String, hit: Boolean) {
+    val scheme = MaterialTheme.colorScheme
+    val bg = if (hit) BenchColors.SuccessContainer else scheme.surfaceContainerLow
+    val border = if (hit) BenchColors.Success else scheme.outlineVariant
+    val fg = if (hit) BenchColors.OnSuccessContainer else scheme.onSurfaceVariant
+    Box(
+        Modifier
+            .clip(MILESTONE_SHAPE)
+            .background(bg)
+            .border(1.dp, border, MILESTONE_SHAPE)
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+    ) {
+        Text(
+            text = if (hit) "✓ $label" else label,
+            style = CodeChipStyle,
+            color = fg,
+            maxLines = 1,
+            softWrap = false,
+        )
     }
 }
 
@@ -202,9 +259,10 @@ private fun ClickLine(isDown: Boolean) {
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun StickReadout(r: Readout.Stick, route: Route) {
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+private fun StickReadout(r: Readout.Stick, route: Route, challenge: CardChallengeSnapshot?) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         StickView("", r.x.value, r.y.value, emptyList(), 0L, Modifier.weight(1f))
         AxesBars(
             listOf(
@@ -214,122 +272,175 @@ private fun StickReadout(r: Readout.Stick, route: Route) {
             Modifier.weight(1f),
         )
     }
+    if (challenge != null) {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            for (dir in StickDir.entries) {
+                MilestoneChip(dir.label, dir in challenge.seenStickDirs)
+            }
+            MilestoneChip("Click", challenge.stickClicked)
+        }
+    }
     AxisRange("x", r.x, route)
     AxisRange("y", r.y, route)
-    ClickLine(r.isClicked)
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun TriggerReadout(r: Readout.Trigger, route: Route) {
+private fun TriggerReadout(r: Readout.Trigger, route: Route, challenge: CardChallengeSnapshot?) {
     val c = drawColors()
     val isVertical = barOrientation("in.trigger") == BarOrientation.VERTICAL
-    Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(18.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         val bar = if (isVertical) {
             Modifier.width(BAR_WIDTH_DP.dp).height(BAR_LENGTH_DP.dp)
         } else {
             Modifier.weight(1f).height(BAR_THICKNESS_DP.dp)
         }
         Canvas(bar) {
-            drawRect(c.surfaceHigh, Offset.Zero, size)
+            val corner = CornerRadius(BAR_CORNER_PX, BAR_CORNER_PX)
+            drawRoundRect(c.surfaceHigh, Offset.Zero, size, corner)
             if (isVertical) {
                 val fill = size.height * r.value
-                drawRect(c.accent, Offset(0f, size.height - fill), Size(size.width, fill))
+                drawRoundRect(
+                    c.accent,
+                    Offset(0f, size.height - fill),
+                    Size(size.width, fill),
+                    corner,
+                )
             } else {
-                drawRect(c.accent, Offset.Zero, Size(size.width * r.value, size.height))
+                drawRoundRect(
+                    c.accent,
+                    Offset.Zero,
+                    Size(size.width * r.value, size.height),
+                    corner,
+                )
             }
+            drawRoundRect(c.outline, Offset.Zero, size, corner, style = Stroke(BORDER_STROKE_PX))
         }
-        Column {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(triggerText(r.value, route), style = BIG_NUMBER, maxLines = 1, softWrap = false)
             ClickLine(r.isClicked)
+            if (challenge != null) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    MilestoneChip(stringResource(R.string.trigger_full_tag), challenge.triggerFull)
+                    MilestoneChip(
+                        stringResource(R.string.trigger_click_tag),
+                        challenge.triggerClicked,
+                    )
+                }
+            }
         }
     }
 }
 
 @Composable
-private fun HeldPill(
-    label: String?,
+private fun KeycapTile(
+    label: String,
     isDown: Boolean,
+    verified: Boolean,
     style: TextStyle,
     modifier: Modifier = Modifier,
 ) {
     val scheme = MaterialTheme.colorScheme
-    val state = stringResource(if (isDown) R.string.readout_pressed else R.string.readout_released)
-    Surface(
-        modifier.heightIn(min = PILL_HEIGHT_DP.dp),
-        color = if (isDown) scheme.primary else scheme.surfaceContainerHigh,
-        contentColor = if (isDown) scheme.onPrimary else scheme.onSurfaceVariant,
-        shape = RoundedCornerShape(PILL_HEIGHT_DP.dp),
+    val bg = when {
+        isDown -> scheme.primary
+        verified -> BenchColors.SuccessContainer
+        else -> scheme.surfaceContainerHigh
+    }
+    val border = when {
+        isDown -> scheme.primary
+        verified -> BenchColors.Success
+        else -> scheme.outline
+    }
+    val fg = when {
+        isDown -> scheme.onPrimary
+        verified -> BenchColors.OnSuccessContainer
+        else -> scheme.onSurface
+    }
+    Box(
+        modifier = modifier
+            .heightIn(min = KEYCAP_HEIGHT_DP.dp)
+            .clip(KEYCAP_SHAPE)
+            .background(bg)
+            .border(1.5.dp, border, KEYCAP_SHAPE)
+            .padding(horizontal = PILL_SIDE_PAD_DP.dp),
+        contentAlignment = Alignment.Center,
     ) {
-        // the side padding exists so a fitting label still has room for the pill's corner radius
-        Box(
-            Modifier.fillMaxWidth().padding(horizontal = PILL_SIDE_PAD_DP.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                if (label == null) state else stringResource(R.string.readout_button, label, state),
-                style = style,
-                textAlign = TextAlign.Center,
-                maxLines = 1,
-                softWrap = false,
-            )
-        }
+        Text(
+            text = if (verified && !isDown) "✓ $label" else label,
+            style = style,
+            color = fg,
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+            softWrap = false,
+        )
     }
 }
 
 @Composable
-private fun ButtonsReadout(r: Readout.Buttons, compact: Boolean) {
+private fun ButtonsReadout(
+    card: EndpointCard,
+    r: Readout.Buttons,
+    compact: Boolean,
+    challenge: CardChallengeSnapshot?,
+) {
+    val seen = challenge?.seenButtons.orEmpty()
+    val buttonByLabel = card.fields.mapNotNull { field ->
+        val name = field.id.removePrefix("in.button.").uppercase()
+        Button.entries.firstOrNull { it.name == name }?.let { field.label to it }
+    }.toMap()
+    val defaultStyle = MaterialTheme.typography.titleMedium
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         val full = Modifier.fillMaxWidth()
-        if (r.items.isEmpty()) HeldPill(null, false, MaterialTheme.typography.titleLarge, full)
+        if (r.items.isEmpty()) {
+            KeycapTile(stringResource(R.string.readout_released), false, false, defaultStyle, full)
+            return
+        }
         if (!compact) {
             for (item in r.items) {
-                HeldPill(item.label, item.isDown, MaterialTheme.typography.titleLarge, full)
+                val hit = buttonByLabel[item.label]?.let { it in seen } == true
+                KeycapTile(item.label, item.isDown, hit, defaultStyle, full)
             }
             return
         }
-        CompactPills(r.items)
+        CompactKeycaps(r.items, buttonByLabel, seen)
     }
 }
 
 private fun pillStyleTable(base: TextStyle): List<TextStyle> =
     PILL_FONT_SP_TABLE.map { base.copy(fontSize = it.sp) }
 
-/** The pill styles of the table, from the theme's titleLarge so the family and weight stay. */
 @Composable
 private fun pillStyles(): List<TextStyle> {
-    val base = MaterialTheme.typography.titleLarge
+    val base = MaterialTheme.typography.titleMedium
     return remember(base) { pillStyleTable(base) }
 }
 
-/** The pill's text width at every style of the table, for the longer of its two state words. */
-@Composable
-private fun pillWidthsPx(
-    label: String?,
+private fun keycapWidthsPx(
+    label: String,
     measurer: TextMeasurer,
     styles: List<TextStyle>,
 ): FloatArray {
-    val stateWords = listOf(
-        stringResource(R.string.readout_released),
-        stringResource(R.string.readout_pressed),
-    )
-    val texts = if (label == null) {
-        stateWords
-    } else {
-        stateWords.map { stringResource(R.string.readout_button, label, it) }
-    }
-    val remembered = remember(label, styles) { texts }
+    val wideText = "✓ $label"
     return styles
-        .map { style -> remembered.maxOf { measurer.measure(it, style).size.width.toFloat() } }
+        .map { style -> measurer.measure(wideText, style).size.width.toFloat() }
         .toFloatArray()
 }
 
-/**
- * Compact pills paired by measured text width, never by a fixed chunk: a label that fits half the
- * row shares it, a wider one steps its style down, and one that fits nowhere half-wide takes the
- * full row alone. Never clipped, never ellipsized, never a wrapped word.
- */
 @Composable
-private fun CompactPills(items: List<ButtonState>) {
+private fun CompactKeycaps(
+    items: List<ButtonState>,
+    buttonByLabel: Map<String, Button>,
+    seen: Set<Button>,
+) {
     val measurer = rememberTextMeasurer()
     val styles = pillStyles()
     BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -343,26 +454,31 @@ private fun CompactPills(items: List<ButtonState>) {
             fullPx = rowPx - sidePadPx
         }
         val places = items.map { item ->
-            pillPlace(pillWidthsPx(item.label, measurer, styles), halfPx, fullPx)
+            pillPlace(keycapWidthsPx(item.label, measurer, styles), halfPx, fullPx)
         }
         val rows = remember(places, items) { pillRows(places.map { it.fullRow }) }
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             for (row in rows) {
                 val full = Modifier.fillMaxWidth()
                 if (row.size == 1) {
-                    val place = places[row[0]]
-                    HeldPill(
-                        items[row[0]].label,
-                        items[row[0]].isDown,
-                        styles[place.styleIndex],
+                    val item = items[row[0]]
+                    val hit = buttonByLabel[item.label]?.let { it in seen } == true
+                    KeycapTile(
+                        item.label,
+                        item.isDown,
+                        hit,
+                        styles[places[row[0]].styleIndex],
                         full,
                     )
                 } else {
                     Row(full, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         for (i in row) {
-                            HeldPill(
-                                items[i].label,
-                                items[i].isDown,
+                            val item = items[i]
+                            val hit = buttonByLabel[item.label]?.let { it in seen } == true
+                            KeycapTile(
+                                item.label,
+                                item.isDown,
+                                hit,
                                 styles[places[i].styleIndex],
                                 Modifier.weight(1f),
                             )
@@ -374,7 +490,92 @@ private fun CompactPills(items: List<ButtonState>) {
     }
 }
 
-/** The visual check first (bubble level or dials), the bars and numbers under it. */
+/** 8-way compass rose for D-pad verification: lights cyan live, locks emerald when hit. */
+@Composable
+private fun DpadCompassReadout(current: Dpad, seen: Set<Dpad>) {
+    val scheme = MaterialTheme.colorScheme
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        for (row in COMPASS_GRID) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                for (dir in row) {
+                    DpadCell(dir, current, dir in seen, Modifier.weight(1f))
+                }
+            }
+        }
+        val hitsColor = if (seen.size == COMPASS_TARGET_COUNT) {
+            BenchColors.Success
+        } else {
+            scheme.onSurfaceVariant
+        }
+        Text(
+            stringResource(R.string.dpad_hits, seen.size),
+            style = CodeChipStyle,
+            color = hitsColor,
+        )
+    }
+}
+
+@Composable
+private fun DpadCell(dir: Dpad, current: Dpad, hit: Boolean, modifier: Modifier) {
+    val scheme = MaterialTheme.colorScheme
+    if (dir == Dpad.NONE) {
+        Box(
+            modifier
+                .heightIn(min = COMPASS_CELL_DP.dp)
+                .clip(COMPASS_SHAPE)
+                .background(scheme.surfaceContainerLow)
+                .border(1.dp, scheme.outlineVariant, COMPASS_SHAPE),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                current.name,
+                style = CodeChipStyle,
+                color = scheme.onSurfaceVariant,
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
+        return
+    }
+    val active = current == dir
+    val bg = when {
+        active -> scheme.primary
+        hit -> BenchColors.SuccessContainer
+        else -> scheme.surfaceContainerHigh
+    }
+    val fg = when {
+        active -> scheme.onPrimary
+        hit -> BenchColors.OnSuccessContainer
+        else -> scheme.onSurfaceVariant
+    }
+    val border = when {
+        active -> scheme.primary
+        hit -> BenchColors.Success
+        else -> scheme.outline
+    }
+    Box(
+        modifier
+            .heightIn(min = COMPASS_CELL_DP.dp)
+            .clip(COMPASS_SHAPE)
+            .background(bg)
+            .border(BORDER_STROKE_DP.dp, border, COMPASS_SHAPE),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            if (hit && !active) "✓ ${dir.name}" else dir.name,
+            style = NumberStyle.copy(fontWeight = FontWeight.Bold),
+            color = fg,
+            maxLines = 1,
+            softWrap = false,
+        )
+    }
+}
+
+private const val BORDER_STROKE_PX = 1.5f
+private const val BORDER_STROKE_DP = 1.5f
+private const val COMPASS_TARGET_COUNT = 8
+private const val COMPACT_STAGE_HEIGHT_DP = 136
+
 @Composable
 private fun MotionReadout(
     r: Readout.Bars,
@@ -384,23 +585,35 @@ private fun MotionReadout(
 ) {
     val angles = r.angles
     val unit = if (r.isRawCounts) MotionUnit.RAW_COUNTS else MotionUnit.SI
-    // the compact card keeps only the visual check and one line of numbers; the rest is in Details
-    if (!compact) TiltPicture(r.gravity, angles, if (isAccel) onResetGyro else null)
+    val motion = Motion(r.x, r.y, r.z, unit)
+    val pose = poseFromReadout(r, isAccel)
+    val stageMode = if (isAccel) MotionStageMode.ACCEL else MotionStageMode.GYRO
+    val status = if (isAccel) {
+        dominantMotionSummary(null, motion)
+    } else {
+        dominantMotionSummary(motion, r.gravity)
+    }
+    Motion3dStage(
+        pose = pose,
+        mode = stageMode,
+        statusText = status,
+        stageHeightDp = COMPACT_STAGE_HEIGHT_DP,
+        onReset = onResetGyro,
+    )
     if (isAccel) {
-        BubbleLevel(Motion(r.x, r.y, r.z, unit))
+        BubbleLevel(motion)
     } else if (angles != null) {
         GyroDials(r, angles, onResetGyro)
     }
-    if (compact) {
+    val cues = if (isAccel) accelAxisCues(motion, r.scale) else gyroAxisCues(motion, r.scale)
+    AxisDirectionList(cues)
+    if (compact) return
+    if (r.isRawCounts) {
         Text(
-            stringResource(R.string.motion_values, signed(r.x), signed(r.y), signed(r.z)),
-            style = NumberStyle,
-            maxLines = 1,
-            softWrap = false,
+            stringResource(R.string.label_motion_raw),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        return
     }
-    MotionBars(r, if (isAccel) "in.accel" else "in.gyro")
     val hints = if (isAccel) {
         listOf(R.string.accel_hint_flat, R.string.accel_hint_edge)
     } else {
@@ -412,33 +625,19 @@ private fun MotionReadout(
 }
 
 @Composable
-private fun MotionBars(r: Readout.Bars, base: String) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        AxesBars(
-            listOf(
-                AxisBar("$base.x", "x", r.x, r.scale, ChartColors.AxisX),
-                AxisBar("$base.y", "y", r.y, r.scale, ChartColors.AxisY),
-                AxisBar("$base.z", "z", r.z, r.scale, ChartColors.AxisZ),
-            ),
-        )
-        Text(
-            stringResource(R.string.motion_values, signed(r.x), signed(r.y), signed(r.z)),
-            style = NumberStyle,
-            maxLines = 1,
-            softWrap = false,
-        )
-        if (r.isRawCounts) {
-            Text(
-                stringResource(R.string.label_motion_raw),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+private fun FingerReadout(
+    r: Readout.Finger,
+    route: Route,
+    compact: Boolean,
+    challenge: CardChallengeSnapshot?,
+) {
+    TouchDot(listOfNotNull(r.touch), route)
+    if (challenge != null) {
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            MilestoneChip(stringResource(R.string.touch_down_tag), challenge.touchDown)
+            MilestoneChip(stringResource(R.string.touch_drag_tag), challenge.touchMoved)
         }
     }
-}
-
-@Composable
-private fun FingerReadout(r: Readout.Finger, route: Route, compact: Boolean) {
-    TouchDot(listOfNotNull(r.touch), route)
     val touch = r.touch ?: return
     if (compact) return
     AxesBars(
