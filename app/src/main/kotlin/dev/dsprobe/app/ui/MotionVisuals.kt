@@ -99,7 +99,7 @@ private fun BubbleDisc(m: Motion, description: String) {
         Text(
             stringResource(R.string.motion_axis_minus_x),
             style = CodeChipStyle,
-            color = ChartColors.AxisX,
+            color = ChartColors.AccelX,
         )
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -108,7 +108,7 @@ private fun BubbleDisc(m: Motion, description: String) {
             Text(
                 stringResource(R.string.motion_axis_plus_y),
                 style = CodeChipStyle,
-                color = ChartColors.AxisY,
+                color = ChartColors.AccelY,
             )
             Box(contentAlignment = Alignment.Center) {
                 Canvas(
@@ -131,13 +131,13 @@ private fun BubbleDisc(m: Motion, description: String) {
             Text(
                 stringResource(R.string.motion_axis_minus_y),
                 style = CodeChipStyle,
-                color = ChartColors.AxisY,
+                color = ChartColors.AccelY,
             )
         }
         Text(
             stringResource(R.string.motion_axis_plus_x),
             style = CodeChipStyle,
-            color = ChartColors.AxisX,
+            color = ChartColors.AccelX,
         )
     }
 }
@@ -154,7 +154,7 @@ private fun ZVerticalGauge(m: Motion) {
         Text(
             stringResource(R.string.motion_z_up),
             style = CodeChipStyle,
-            color = ChartColors.AxisZ,
+            color = ChartColors.AccelZ,
         )
         Canvas(Modifier.width(Z_BAR_WIDTH_DP.dp).height(LEVEL_SIZE_DP.dp)) {
             val corner = CornerRadius(Z_BAR_CORNER_PX, Z_BAR_CORNER_PX)
@@ -163,7 +163,7 @@ private fun ZVerticalGauge(m: Motion) {
             val span = ratio * half
             if (abs(span) >= Z_MIN_SPAN_PX) {
                 val topY = if (span >= 0f) half - span else half
-                drawRect(ChartColors.AxisZ, Offset(0f, topY), Size(size.width, abs(span)))
+                drawRect(ChartColors.AccelZ, Offset(0f, topY), Size(size.width, abs(span)))
             }
             drawRect(
                 c.outline,
@@ -175,7 +175,7 @@ private fun ZVerticalGauge(m: Motion) {
         Text(
             stringResource(R.string.motion_z_down),
             style = CodeChipStyle,
-            color = ChartColors.AxisZ,
+            color = ChartColors.AccelZ,
         )
     }
 }

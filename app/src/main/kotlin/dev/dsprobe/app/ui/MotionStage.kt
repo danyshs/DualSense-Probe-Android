@@ -48,6 +48,7 @@ import dev.dsprobe.app.debug.Vec3
 import dev.dsprobe.app.debug.projectPoint
 import dev.dsprobe.app.debug.rotate3d
 import dev.dsprobe.app.debug.topFaceZ
+import dev.dsprobe.app.ui.theme.AxisColors
 import dev.dsprobe.app.ui.theme.ChartColors
 import dev.dsprobe.app.ui.theme.CodeChipStyle
 import dev.dsprobe.app.ui.theme.NumberStyle
@@ -82,6 +83,8 @@ private const val ARC_STEPS = 10
 private const val ARC_MIN_RATE = 0.08f
 private const val ARC_SPAN_MAX_RAD = 3.8f
 private const val AXIS_STROKE_PX = 3f
+private const val ACCEL_COMP_STROKE_PX = 3.2f
+private const val ACCEL_COMP_MIN = 0.08f
 private const val RING_STROKE_PX = 1.5f
 private const val SHELL_STROKE_PX = 2.2f
 private const val SPIN_STROKE_PX = 3.2f
@@ -194,7 +197,7 @@ fun Motion3dStage(
                 },
             )
         }
-        StageLegend(showForce = mode != MotionStageMode.GYRO)
+        StageLegend(mode)
     }
 }
 
@@ -248,18 +251,52 @@ private fun StageOverlayBar(statusText: String, isRaw: Boolean, onReset: (() -> 
 }
 
 @Composable
-private fun StageLegend(showForce: Boolean) {
+private fun StageLegend(mode: MotionStageMode) {
+    val scheme = MaterialTheme.colorScheme
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (mode != MotionStageMode.ACCEL) {
+            AxisLegendRow(
+                prefix = stringResource(R.string.motion_legend_gyro),
+                colors = ChartColors.Gyro,
+                trailingLabel = stringResource(R.string.motion_legend_front),
+                trailingColor = scheme.primary,
+            )
+        }
+        if (mode != MotionStageMode.GYRO) {
+            AxisLegendRow(
+                prefix = stringResource(R.string.motion_legend_accel),
+                colors = ChartColors.Accel,
+                trailingLabel = stringResource(R.string.motion_legend_force),
+                trailingColor = scheme.tertiary,
+            )
+        }
+    }
+}
+
+@Composable
+private fun AxisLegendRow(
+    prefix: String,
+    colors: AxisColors,
+    trailingLabel: String,
+    trailingColor: Color,
+) {
     val scheme = MaterialTheme.colorScheme
     Row(
         Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        LegendDot("X", ChartColors.AxisX)
-        LegendDot("Y", ChartColors.AxisY)
-        LegendDot("Z", ChartColors.AxisZ)
-        LegendDot(stringResource(R.string.motion_legend_front), scheme.primary)
-        if (showForce) LegendDot(stringResource(R.string.motion_legend_force), scheme.tertiary)
+        Text(
+            prefix,
+            style = CodeChipStyle,
+            color = scheme.onSurface,
+            maxLines = 1,
+            softWrap = false,
+        )
+        LegendDot("X", colors.x)
+        LegendDot("Y", colors.y)
+        LegendDot("Z", colors.z)
+        LegendDot(trailingLabel, trailingColor)
     }
 }
 
@@ -299,7 +336,8 @@ private fun DrawScope.drawStageScene(pose: MotionPose, mode: MotionStageMode, p:
     val faceUp = topFaceZ(pose) >= 0f
     drawControllerShell(topPts, botPts, faceUp, p)
     drawTopFeatures(::toScreen, faceUp, p)
-    drawLocalAxes(::toScreen)
+    val axisColors = if (mode == MotionStageMode.ACCEL) ChartColors.Accel else ChartColors.Gyro
+    drawLocalAxes(::toScreen, axisColors)
     if (mode != MotionStageMode.ACCEL) pose.gyroRates?.let { drawSpinArcs(it, ::toScreen) }
     if (mode != MotionStageMode.GYRO) {
         pose.accelVec?.let { drawForceVector(it, pose, cam, p) }
@@ -391,12 +429,12 @@ private fun DrawScope.drawTopFeatures(
     drawCircle(p.axisDim, BUTTON_DOT_RADIUS, Offset(face.x, face.y))
 }
 
-private fun DrawScope.drawLocalAxes(toScreen: (Vec3) -> Point2) {
+private fun DrawScope.drawLocalAxes(toScreen: (Vec3) -> Point2, colors: AxisColors) {
     val origin = toScreen(Vec3(0f, 0f, 0f))
     val axes = listOf(
-        Vec3(AXIS_LENGTH, 0f, 0f) to ChartColors.AxisX,
-        Vec3(0f, AXIS_LENGTH, 0f) to ChartColors.AxisY,
-        Vec3(0f, 0f, AXIS_LENGTH) to ChartColors.AxisZ,
+        Vec3(AXIS_LENGTH, 0f, 0f) to colors.x,
+        Vec3(0f, AXIS_LENGTH, 0f) to colors.y,
+        Vec3(0f, 0f, AXIS_LENGTH) to colors.z,
     )
     for ((tipVec, color) in axes) {
         val tip = toScreen(tipVec)
@@ -441,19 +479,26 @@ private fun DrawScope.drawForceVector(
     cam: StageCamera,
     p: StagePalette,
 ) {
-    val worldVec = if (pose.isRaw) {
-        vec
-    } else {
-        rotate3d(vec, pose.pitchDeg, pose.rollDeg, pose.yawDeg)
+    fun transform(local: Vec3): Point2 {
+        val world = if (pose.isRaw) {
+            local
+        } else {
+            rotate3d(local, pose.pitchDeg, pose.rollDeg, pose.yawDeg)
+        }
+        val scaled = Vec3(world.x * FORCE_LENGTH, world.y * FORCE_LENGTH, world.z * FORCE_LENGTH)
+        return projectPoint(scaled, cam.cx, cam.cy, cam.scale)
     }
-    val scaled = Vec3(
-        worldVec.x * FORCE_LENGTH,
-        worldVec.y * FORCE_LENGTH,
-        worldVec.z * FORCE_LENGTH,
-    )
     val start = projectPoint(Vec3(0f, 0f, 0f), cam.cx, cam.cy, cam.scale)
-    val end = projectPoint(scaled, cam.cx, cam.cy, cam.scale)
-    drawArrow2d(p.force, Offset(start.x, start.y), Offset(end.x, end.y), FORCE_STROKE_PX)
+    val xEnd = Vec3(vec.x, 0f, 0f)
+    val xyEnd = Vec3(vec.x, vec.y, 0f)
+    val p0 = Offset(start.x, start.y)
+    val px = transform(xEnd).let { Offset(it.x, it.y) }
+    val pxy = transform(xyEnd).let { Offset(it.x, it.y) }
+    val pxyz = transform(vec).let { Offset(it.x, it.y) }
+    if (abs(vec.x) >= ACCEL_COMP_MIN) drawLine(ChartColors.AccelX, p0, px, ACCEL_COMP_STROKE_PX)
+    if (abs(vec.y) >= ACCEL_COMP_MIN) drawLine(ChartColors.AccelY, px, pxy, ACCEL_COMP_STROKE_PX)
+    if (abs(vec.z) >= ACCEL_COMP_MIN) drawLine(ChartColors.AccelZ, pxy, pxyz, ACCEL_COMP_STROKE_PX)
+    drawArrow2d(p.force, p0, pxyz, FORCE_STROKE_PX)
 }
 
 private fun DrawScope.drawArrow2d(color: Color, from: Offset, to: Offset, strokeWidth: Float) {
@@ -477,16 +522,14 @@ private fun DrawScope.drawArrowHead(color: Color, from: Offset, to: Offset, stro
 
 /** Three center-zero directional bars showing which physical way each X/Y/Z axis moves. */
 @Composable
-fun AxisDirectionList(cues: List<AxisDirectionCue>, modifier: Modifier = Modifier) {
+fun AxisDirectionList(
+    cues: List<AxisDirectionCue>,
+    modifier: Modifier = Modifier,
+    colors: AxisColors = ChartColors.Gyro,
+) {
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        for (cue in cues) AxisDirectionRow(cue, axisColor(cue.axis))
+        for (cue in cues) AxisDirectionRow(cue, colors.forAxis(cue.axis))
     }
-}
-
-private fun axisColor(axis: String): Color = when (axis) {
-    "X" -> ChartColors.AxisX
-    "Y" -> ChartColors.AxisY
-    else -> ChartColors.AxisZ
 }
 
 @Composable

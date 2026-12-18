@@ -31,6 +31,7 @@ import dev.dsprobe.app.debug.dominantMotionSummary
 import dev.dsprobe.app.debug.gyroAxisCues
 import dev.dsprobe.app.live.Motion
 import dev.dsprobe.app.live.MotionUnit
+import dev.dsprobe.app.ui.theme.AxisColors
 import dev.dsprobe.app.ui.theme.ChartColors
 import dev.dsprobe.app.ui.theme.CodeChipStyle
 
@@ -40,6 +41,13 @@ private const val PLOT_HEIGHT_DP = 56
 private const val PLOT_CORNER_PX = 8f
 private const val ZERO_LINE_ALPHA = 0.35f
 private const val TRACE_STROKE_PX = 2.8f
+
+private class SensorSpec(
+    val titleRes: Int,
+    val scaleFloor: Float,
+    val siUnitRes: Int,
+    val colors: AxisColors,
+)
 
 private fun DrawScope.trace(
     history: List<Motion>,
@@ -58,32 +66,30 @@ private fun DrawScope.trace(
 }
 
 @Composable
-private fun SensorSection(
-    title: String,
-    history: List<Motion>,
-    cues: List<AxisDirectionCue>,
-    scaleFloor: Float,
-    siUnitRes: Int,
-) {
+private fun SensorSection(spec: SensorSpec, history: List<Motion>, cues: List<AxisDirectionCue>) {
     val c = drawColors()
     val scheme = MaterialTheme.colorScheme
     val latest = history.lastOrNull()
-    val scale = plotScale(history, scaleFloor)
+    val scale = plotScale(history, spec.scaleFloor)
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(
             Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(title, style = MaterialTheme.typography.titleSmall, color = c.textDim)
+            Text(
+                stringResource(spec.titleRes),
+                style = MaterialTheme.typography.titleSmall,
+                color = c.textDim,
+            )
             val unitLabel = when (latest?.unit) {
                 MotionUnit.RAW_COUNTS -> stringResource(R.string.motion_unit_raw)
-                MotionUnit.SI -> stringResource(siUnitRes)
+                MotionUnit.SI -> stringResource(spec.siUnitRes)
                 null -> stringResource(R.string.motion_waiting)
             }
             Text(unitLabel, style = CodeChipStyle, color = scheme.onSurfaceVariant)
         }
-        AxisDirectionList(cues)
+        AxisDirectionList(cues, colors = spec.colors)
         Canvas(Modifier.fillMaxWidth().height(PLOT_HEIGHT_DP.dp)) {
             val corner = CornerRadius(PLOT_CORNER_PX, PLOT_CORNER_PX)
             drawRoundRect(c.surfaceHigh, Offset.Zero, size, corner)
@@ -93,9 +99,9 @@ private fun SensorSection(
                 Offset(size.width, size.height / 2f),
                 1f,
             )
-            trace(history, scale, ChartColors.AxisX) { it.x }
-            trace(history, scale, ChartColors.AxisY) { it.y }
-            trace(history, scale, ChartColors.AxisZ) { it.z }
+            trace(history, scale, spec.colors.x) { it.x }
+            trace(history, scale, spec.colors.y) { it.y }
+            trace(history, scale, spec.colors.z) { it.z }
             drawRoundRect(c.outline, Offset.Zero, size, corner, style = Stroke(width = 1f))
         }
         if (latest != null && latest.unit == MotionUnit.RAW_COUNTS) {
@@ -125,10 +131,8 @@ fun MotionTraces(ui: LiveUi, modifier: Modifier = Modifier) {
         if (resetTick >= 0) tracker.step(gyro, accel, ui.feel.nowMs) else error("unreachable")
     }
     val summary = dominantMotionSummary(gyro, accel)
-    val gyroScale = plotScale(ui.feel.gyroHistory, GYRO_SCALE_FLOOR)
-    val accelScale = plotScale(ui.feel.accelHistory, ACCEL_SCALE_FLOOR)
-    val gyroCues = gyroAxisCues(gyro, gyroScale)
-    val accelCues = accelAxisCues(accel, accelScale)
+    val gyroCues = gyroAxisCues(gyro, plotScale(ui.feel.gyroHistory, GYRO_SCALE_FLOOR))
+    val accelCues = accelAxisCues(accel, plotScale(ui.feel.accelHistory, ACCEL_SCALE_FLOOR))
     Column(modifier, verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Motion3dStage(
             pose = pose,
@@ -140,18 +144,24 @@ fun MotionTraces(ui: LiveUi, modifier: Modifier = Modifier) {
             },
         )
         SensorSection(
-            title = stringResource(R.string.label_gyro),
+            spec = SensorSpec(
+                R.string.label_gyro,
+                GYRO_SCALE_FLOOR,
+                R.string.motion_unit_rad_s,
+                ChartColors.Gyro,
+            ),
             history = ui.feel.gyroHistory,
             cues = gyroCues,
-            scaleFloor = GYRO_SCALE_FLOOR,
-            siUnitRes = R.string.motion_unit_rad_s,
         )
         SensorSection(
-            title = stringResource(R.string.label_accel),
+            spec = SensorSpec(
+                R.string.label_accel,
+                ACCEL_SCALE_FLOOR,
+                R.string.motion_unit_m_s2,
+                ChartColors.Accel,
+            ),
             history = ui.feel.accelHistory,
             cues = accelCues,
-            scaleFloor = ACCEL_SCALE_FLOOR,
-            siUnitRes = R.string.motion_unit_m_s2,
         )
     }
 }

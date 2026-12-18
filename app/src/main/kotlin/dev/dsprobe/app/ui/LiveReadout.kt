@@ -606,7 +606,8 @@ private fun MotionReadout(
         GyroDials(r, angles, onResetGyro)
     }
     val cues = if (isAccel) accelAxisCues(motion, r.scale) else gyroAxisCues(motion, r.scale)
-    AxisDirectionList(cues)
+    val axisColors = if (isAccel) ChartColors.Accel else ChartColors.Gyro
+    AxisDirectionList(cues, colors = axisColors)
     if (compact) return
     if (r.isRawCounts) {
         Text(

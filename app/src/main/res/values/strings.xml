@@ -386,6 +386,8 @@
     <string name="motion_zero_button">Zero</string>
     <string name="motion_legend_front">Front</string>
     <string name="motion_legend_force">Force</string>
+    <string name="motion_legend_gyro">Gyro</string>
+    <string name="motion_legend_accel">Accel</string>
     <string name="motion_unit_rad_s">rad/s</string>
     <string name="motion_unit_m_s2">m/s²</string>
     <string name="motion_unit_raw">counts</string>
