@@ -1,8 +1,33 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
 }
+
+fun loadVersionProperties(): Properties {
+    val file = rootProject.file("version.properties")
+    check(file.isFile) { "Missing version.properties at ${file.absolutePath}" }
+    return Properties().apply { file.inputStream().use(::load) }
+}
+
+val versionProps = loadVersionProperties()
+val appVersionName = versionProps.getProperty("VERSION_NAME")?.trim().orEmpty()
+val appVersionCode = versionProps.getProperty("VERSION_CODE")?.trim()?.toIntOrNull() ?: 0
+check(appVersionName.isNotEmpty()) { "VERSION_NAME must be set in version.properties" }
+check(appVersionCode > 0) { "VERSION_CODE must be > 0 in version.properties" }
+
+val keystorePath = System.getenv("RELEASE_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
+val keystorePassword = System.getenv("RELEASE_KEYSTORE_PASSWORD")?.takeIf { it.isNotBlank() }
+val keyAliasValue = System.getenv("RELEASE_KEY_ALIAS")?.takeIf { it.isNotBlank() }
+val keyPasswordValue = System.getenv("RELEASE_KEY_PASSWORD")?.takeIf { it.isNotBlank() }
+val hasReleaseSigning = listOf(
+    keystorePath,
+    keystorePassword,
+    keyAliasValue,
+    keyPasswordValue,
+).all { it != null }
 
 // the short commit of the tree being built, for the log header; "unknown" outside a git checkout
 // no git binary: the build still runs, stamped "unknown"; Gradle's exec failure type is internal,
@@ -30,8 +55,8 @@ android {
         applicationId = "dev.dsprobe.app"
         minSdk = 31
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.2.0"
+        versionCode = appVersionCode
+        versionName = appVersionName
         buildConfigField("String", "GIT_COMMIT", "\"${gitCommit()}\"")
         ndk {
             // the pad work is arm64; no other abi has been built or tested
@@ -44,6 +69,29 @@ android {
         cmake {
             path = file("src/main/cpp/CMakeLists.txt")
             version = "3.22.1"
+        }
+    }
+
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = file(checkNotNull(keystorePath))
+                storePassword = checkNotNull(keystorePassword)
+                keyAlias = checkNotNull(keyAliasValue)
+                keyPassword = checkNotNull(keyPasswordValue)
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = false
+            isShrinkResources = false
+            signingConfig = if (hasReleaseSigning) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
         }
     }
 

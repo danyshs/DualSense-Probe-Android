@@ -4,6 +4,10 @@ A `joy.cpl` for the PS5 DualSense on Android. Press anything and watch it light 
 
 ![status](https://img.shields.io/badge/status-work_in_progress-orange) ![android](https://img.shields.io/badge/Android-12%2B-3ddc84) ![kotlin](https://img.shields.io/badge/Kotlin-Compose-7f52ff) ![licence](https://img.shields.io/badge/licence-MIT-blue)
 
+## Download
+
+Prebuilt signed APKs (`Android 12+`) live on the [latest release page](https://github.com/danyshs/DualSense-Probe-Android/releases/latest): download `DualSense-Probe-v*.apk` and install it on the phone.
+
 ## Two routes to the same controller
 
 ```mermaid
@@ -178,7 +182,7 @@ The `b/458240870` tag is a catch-all the phone stamps on every `system_server` d
 ./lint.sh                  # ktlint + detekt, any finding fails
 ```
 
-Needs JDK 17 and the Android SDK (`compileSdk 35`, `minSdk 31`).
+Needs JDK 17 and the Android SDK (`compileSdk 35`, `minSdk 31`). App version and version code live in `version.properties`; bumping that file on `main` triggers the GitHub Actions release workflow to build, sign, verify, and publish a release APK.
 
 ## Where this is going
 

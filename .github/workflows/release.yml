@@ -1,0 +1,151 @@
+name: release
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - version.properties
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      ANDROID_HOME: /usr/local/lib/android/sdk
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Read version.properties
+        id: version
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          version_name=$(grep -E '^VERSION_NAME=' version.properties | cut -d= -f2- | tr -d '[:space:]')
+          version_code=$(grep -E '^VERSION_CODE=' version.properties | cut -d= -f2- | tr -d '[:space:]')
+          if [ -z "$version_name" ] || ! printf '%s' "$version_code" | grep -Eq '^[0-9]+$' || [ "$version_code" -le 0 ]; then
+            echo "Invalid version.properties: VERSION_NAME='$version_name', VERSION_CODE='$version_code'" >&2
+            exit 1
+          fi
+          tag="v${version_name}"
+          echo "name=$version_name" >> "$GITHUB_OUTPUT"
+          echo "code=$version_code" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if gh release view "$tag" >/dev/null 2>&1 || git rev-parse -q --verify "refs/tags/$tag" >/dev/null 2>&1; then
+            echo "Release $tag already exists; skipping."
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "should_release=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Verify signing secrets
+        if: steps.version.outputs.should_release == 'true'
+        env:
+          HAS_KEYSTORE: ${{ secrets.RELEASE_KEYSTORE_BASE64 != '' }}
+          HAS_STORE_PASS: ${{ secrets.RELEASE_KEYSTORE_PASSWORD != '' }}
+          HAS_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS != '' }}
+          HAS_KEY_PASS: ${{ secrets.RELEASE_KEY_PASSWORD != '' }}
+        run: |
+          for v in "$HAS_KEYSTORE" "$HAS_STORE_PASS" "$HAS_KEY_ALIAS" "$HAS_KEY_PASS"; do
+            if [ "$v" != "true" ]; then
+              echo "Missing one or more RELEASE_KEYSTORE_* / RELEASE_KEY_* repository secrets" >&2
+              exit 1
+            fi
+          done
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        if: steps.version.outputs.should_release == 'true'
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install ktlint and detekt
+        if: steps.version.outputs.should_release == 'true'
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -fsSLo "$RUNNER_TEMP/bin/ktlint.jar" https://repo1.maven.org/maven2/com/pinterest/ktlint/ktlint-cli/1.8.0/ktlint-cli-1.8.0-all.jar
+          printf '#!/bin/sh\nexec java -jar "$RUNNER_TEMP/bin/ktlint.jar" "$@"\n' > "$RUNNER_TEMP/bin/ktlint"
+          chmod +x "$RUNNER_TEMP/bin/ktlint"
+          curl -fsSLo "$RUNNER_TEMP/detekt.zip" https://github.com/detekt/detekt/releases/download/v1.23.8/detekt-cli-1.23.8.zip
+          unzip -q "$RUNNER_TEMP/detekt.zip" -d "$RUNNER_TEMP"
+          ln -s "$RUNNER_TEMP/detekt-cli-1.23.8/bin/detekt-cli" "$RUNNER_TEMP/bin/detekt"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: Lint
+        if: steps.version.outputs.should_release == 'true'
+        run: ./lint.sh
+
+      - name: Unit tests and Android lint
+        if: steps.version.outputs.should_release == 'true'
+        run: ./gradlew --no-daemon :pad:test :app:testDebugUnitTest :app:lintDebug
+
+      - name: Install NDK and CMake
+        if: steps.version.outputs.should_release == 'true'
+        run: |
+          if [ ! -d "$ANDROID_HOME/ndk/28.2.13676358" ] || [ ! -d "$ANDROID_HOME/cmake/3.22.1" ]; then
+            sdkmanager=$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f 2>/dev/null | sort -V | tail -n 1 || true)
+            if [ -z "$sdkmanager" ]; then
+              sdkmanager=$(find "$ANDROID_HOME" -name sdkmanager -type f 2>/dev/null | sort -V | tail -n 1 || true)
+            fi
+            test -x "$sdkmanager"
+            (yes || true) | "$sdkmanager" --licenses >/dev/null || true
+            "$sdkmanager" "ndk;28.2.13676358" "cmake;3.22.1"
+          fi
+
+      - name: Assemble signed release APK
+        if: steps.version.outputs.should_release == 'true'
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          printf '%s' "$RELEASE_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.jks"
+          chmod 600 "$RUNNER_TEMP/release.jks"
+          RELEASE_KEYSTORE_PATH="$RUNNER_TEMP/release.jks" ./gradlew --no-daemon :app:assembleRelease
+
+      - name: Verify APK signature and stage assets
+        if: steps.version.outputs.should_release == 'true'
+        run: |
+          apk="app/build/outputs/apk/release/app-release.apk"
+          test -f "$apk"
+          apksigner=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
+          test -x "$apksigner"
+          cert_out=$("$apksigner" verify --print-certs "$apk")
+          printf '%s\n' "$cert_out"
+          if printf '%s\n' "$cert_out" | grep -qi "Android Debug"; then
+            echo "Refusing release APK signed with debug certificate" >&2
+            exit 1
+          fi
+          asset="DualSense-Probe-${{ steps.version.outputs.tag }}.apk"
+          cp "$apk" "$RUNNER_TEMP/$asset"
+          (cd "$RUNNER_TEMP" && sha256sum "$asset" > "${asset}.sha256")
+          cat "$RUNNER_TEMP/${asset}.sha256"
+
+      - name: Publish GitHub Release
+        if: steps.version.outputs.should_release == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          tag="${{ steps.version.outputs.tag }}"
+          asset="DualSense-Probe-${tag}.apk"
+          gh release create "$tag" \
+            "$RUNNER_TEMP/$asset" \
+            "$RUNNER_TEMP/${asset}.sha256" \
+            --target "${GITHUB_SHA}" \
+            --title "DualSense Probe ${tag}" \
+            --generate-notes
+
+      - name: Clean keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.jks"
