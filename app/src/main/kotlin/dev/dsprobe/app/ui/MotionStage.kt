@@ -75,16 +75,22 @@ private const val TICK_OUT = 1.03f
 private const val FULL_CIRCLE_RAD = (2.0 * PI).toFloat()
 private const val ARROW_HEAD_LEN = 11f
 private const val ARROW_SPREAD_RAD = 0.48f
-private const val AXIS_LENGTH = 0.88f
-private const val FORCE_LENGTH = 0.62f
+private const val GYRO_STUB_LENGTH = 0.50f
+private const val GYRO_STUB_IDLE_ALPHA = 0.52f
+private const val FORCE_LENGTH = 0.85f
+private const val ACCEL_ARROW_SCALE = 0.78f
+private const val ACCEL_COMP_STROKE_PX = 3.2f
+private const val ACCEL_COMP_MIN = 0.08f
+private const val SHIFT_ACTIVE_MIN = 0.02f
+private const val ANCHOR_CROSS_RADIUS = 0.14f
+private const val SHADOW_DOT_RADIUS_PX = 5f
+private const val TETHER_ALPHA = 0.72f
 private const val ARC_RADIUS = 0.25f
-private const val ARC_OFFSET = 0.56f
+private const val ARC_OFFSET = 0.50f
 private const val ARC_STEPS = 10
 private const val ARC_MIN_RATE = 0.08f
 private const val ARC_SPAN_MAX_RAD = 3.8f
-private const val AXIS_STROKE_PX = 3f
-private const val ACCEL_COMP_STROKE_PX = 3.2f
-private const val ACCEL_COMP_MIN = 0.08f
+private const val AXIS_STROKE_PX = 2.6f
 private const val RING_STROKE_PX = 1.5f
 private const val SHELL_STROKE_PX = 2.2f
 private const val SPIN_STROKE_PX = 3.2f
@@ -326,21 +332,49 @@ private fun DrawScope.drawStageScene(pose: MotionPose, mode: MotionStageMode, p:
         cy = size.height * STAGE_CENTER_Y_RATIO,
         scale = size.minDimension * STAGE_SCALE_RATIO,
     )
+    val shift = if (mode == MotionStageMode.GYRO) Vec3(0f, 0f, 0f) else pose.linearShift
     fun toScreen(local: Vec3): Point2 {
-        val world = rotate3d(local, pose.pitchDeg, pose.rollDeg, pose.yawDeg)
-        return projectPoint(world, cam.cx, cam.cy, cam.scale)
+        val r = rotate3d(local, pose.pitchDeg, pose.rollDeg, pose.yawDeg)
+        val shifted = Vec3(r.x + shift.x, r.y + shift.y, r.z + shift.z)
+        return projectPoint(shifted, cam.cx, cam.cy, cam.scale)
     }
     drawReferenceRing(cam, p)
+    if (mode != MotionStageMode.GYRO) drawTranslationShadow(shift, cam, p)
     val topPts = PAD_PERIMETER.map { toScreen(Vec3(it.x, it.y, BODY_HALF_THICK)) }
     val botPts = PAD_PERIMETER.map { toScreen(Vec3(it.x, it.y, -BODY_HALF_THICK)) }
     val faceUp = topFaceZ(pose) >= 0f
     drawControllerShell(topPts, botPts, faceUp, p)
     drawTopFeatures(::toScreen, faceUp, p)
-    val axisColors = if (mode == MotionStageMode.ACCEL) ChartColors.Accel else ChartColors.Gyro
-    drawLocalAxes(::toScreen, axisColors)
-    if (mode != MotionStageMode.ACCEL) pose.gyroRates?.let { drawSpinArcs(it, ::toScreen) }
+    if (mode != MotionStageMode.ACCEL) {
+        drawGyroStubs(pose.gyroRates, ::toScreen)
+        pose.gyroRates?.let { drawSpinArcs(it, ::toScreen) }
+    }
     if (mode != MotionStageMode.GYRO) {
-        pose.accelVec?.let { drawForceVector(it, pose, cam, p) }
+        pose.accelVec?.let { drawForceVector(it, shift, cam, p) }
+    }
+}
+
+private fun DrawScope.drawTranslationShadow(shift: Vec3, cam: StageCamera, p: StagePalette) {
+    val home = projectPoint(Vec3(0f, 0f, RING_Z), cam.cx, cam.cy, cam.scale)
+    val floorPt = projectPoint(Vec3(shift.x, shift.y, RING_Z), cam.cx, cam.cy, cam.scale)
+    val bodyOrigin = projectPoint(shift, cam.cx, cam.cy, cam.scale)
+    val cL = projectPoint(Vec3(-ANCHOR_CROSS_RADIUS, 0f, RING_Z), cam.cx, cam.cy, cam.scale)
+    val cR = projectPoint(Vec3(ANCHOR_CROSS_RADIUS, 0f, RING_Z), cam.cx, cam.cy, cam.scale)
+    val cB = projectPoint(Vec3(0f, -ANCHOR_CROSS_RADIUS, RING_Z), cam.cx, cam.cy, cam.scale)
+    val cF = projectPoint(Vec3(0f, ANCHOR_CROSS_RADIUS, RING_Z), cam.cx, cam.cy, cam.scale)
+    drawLine(p.ring, Offset(cL.x, cL.y), Offset(cR.x, cR.y), strokeWidth = RING_STROKE_PX)
+    drawLine(p.ring, Offset(cB.x, cB.y), Offset(cF.x, cF.y), strokeWidth = RING_STROKE_PX)
+    val shiftMag = hypot(hypot(shift.x, shift.y), shift.z)
+    if (shiftMag >= SHIFT_ACTIVE_MIN) {
+        val tether = p.force.copy(alpha = TETHER_ALPHA)
+        drawLine(tether, Offset(home.x, home.y), Offset(floorPt.x, floorPt.y), RING_STROKE_PX)
+        drawLine(
+            tether,
+            Offset(floorPt.x, floorPt.y),
+            Offset(bodyOrigin.x, bodyOrigin.y),
+            RING_STROKE_PX,
+        )
+        drawCircle(p.force, SHADOW_DOT_RADIUS_PX, Offset(floorPt.x, floorPt.y))
     }
 }
 
@@ -429,16 +463,22 @@ private fun DrawScope.drawTopFeatures(
     drawCircle(p.axisDim, BUTTON_DOT_RADIUS, Offset(face.x, face.y))
 }
 
-private fun DrawScope.drawLocalAxes(toScreen: (Vec3) -> Point2, colors: AxisColors) {
+private fun DrawScope.drawGyroStubs(rates: Vec3?, toScreen: (Vec3) -> Point2) {
     val origin = toScreen(Vec3(0f, 0f, 0f))
-    val axes = listOf(
-        Vec3(AXIS_LENGTH, 0f, 0f) to colors.x,
-        Vec3(0f, AXIS_LENGTH, 0f) to colors.y,
-        Vec3(0f, 0f, AXIS_LENGTH) to colors.z,
+    val items = listOf(
+        Triple(Vec3(GYRO_STUB_LENGTH, 0f, 0f), ChartColors.AxisX, abs(rates?.x ?: 0f)),
+        Triple(Vec3(0f, GYRO_STUB_LENGTH, 0f), ChartColors.AxisY, abs(rates?.y ?: 0f)),
+        Triple(Vec3(0f, 0f, GYRO_STUB_LENGTH), ChartColors.AxisZ, abs(rates?.z ?: 0f)),
     )
-    for ((tipVec, color) in axes) {
+    for ((tipVec, baseColor, mag) in items) {
+        val alpha = if (mag >= ARC_MIN_RATE) 1f else GYRO_STUB_IDLE_ALPHA
         val tip = toScreen(tipVec)
-        drawArrow2d(color, Offset(origin.x, origin.y), Offset(tip.x, tip.y), AXIS_STROKE_PX)
+        drawArrow2d(
+            baseColor.copy(alpha = alpha),
+            Offset(origin.x, origin.y),
+            Offset(tip.x, tip.y),
+            AXIS_STROKE_PX,
+        )
     }
 }
 
@@ -473,32 +513,32 @@ private fun DrawScope.drawAxisSpinArc(
     drawArrowHead(color, Offset(prev.x, prev.y), Offset(end.x, end.y), SPIN_STROKE_PX)
 }
 
-private fun DrawScope.drawForceVector(
-    vec: Vec3,
-    pose: MotionPose,
-    cam: StageCamera,
-    p: StagePalette,
-) {
-    fun transform(local: Vec3): Point2 {
-        val world = if (pose.isRaw) {
-            local
-        } else {
-            rotate3d(local, pose.pitchDeg, pose.rollDeg, pose.yawDeg)
-        }
-        val scaled = Vec3(world.x * FORCE_LENGTH, world.y * FORCE_LENGTH, world.z * FORCE_LENGTH)
-        return projectPoint(scaled, cam.cx, cam.cy, cam.scale)
+private fun DrawScope.drawForceVector(vec: Vec3, shift: Vec3, cam: StageCamera, p: StagePalette) {
+    fun screenAt(offset: Vec3): Offset {
+        val pt = projectPoint(
+            Vec3(shift.x + offset.x, shift.y + offset.y, shift.z + offset.z),
+            cam.cx,
+            cam.cy,
+            cam.scale,
+        )
+        return Offset(pt.x, pt.y)
     }
-    val start = projectPoint(Vec3(0f, 0f, 0f), cam.cx, cam.cy, cam.scale)
-    val xEnd = Vec3(vec.x, 0f, 0f)
-    val xyEnd = Vec3(vec.x, vec.y, 0f)
-    val p0 = Offset(start.x, start.y)
-    val px = transform(xEnd).let { Offset(it.x, it.y) }
-    val pxy = transform(xyEnd).let { Offset(it.x, it.y) }
-    val pxyz = transform(vec).let { Offset(it.x, it.y) }
-    if (abs(vec.x) >= ACCEL_COMP_MIN) drawLine(ChartColors.AccelX, p0, px, ACCEL_COMP_STROKE_PX)
-    if (abs(vec.y) >= ACCEL_COMP_MIN) drawLine(ChartColors.AccelY, px, pxy, ACCEL_COMP_STROKE_PX)
-    if (abs(vec.z) >= ACCEL_COMP_MIN) drawLine(ChartColors.AccelZ, pxy, pxyz, ACCEL_COMP_STROKE_PX)
-    drawArrow2d(p.force, p0, pxyz, FORCE_STROKE_PX)
+    val origin = screenAt(Vec3(0f, 0f, 0f))
+    val components = listOf(
+        Vec3(vec.x * ACCEL_ARROW_SCALE, 0f, 0f) to ChartColors.AccelX,
+        Vec3(0f, vec.y * ACCEL_ARROW_SCALE, 0f) to ChartColors.AccelY,
+        Vec3(0f, 0f, vec.z * ACCEL_ARROW_SCALE) to ChartColors.AccelZ,
+    )
+    for ((comp, color) in components) {
+        val mag = hypot(hypot(comp.x, comp.y), comp.z)
+        if (mag >= ACCEL_COMP_MIN) {
+            drawArrow2d(color, origin, screenAt(comp), ACCEL_COMP_STROKE_PX)
+        }
+    }
+    val forceTip = screenAt(
+        Vec3(vec.x * FORCE_LENGTH, vec.y * FORCE_LENGTH, vec.z * FORCE_LENGTH),
+    )
+    drawArrow2d(p.force, origin, forceTip, FORCE_STROKE_PX)
 }
 
 private fun DrawScope.drawArrow2d(color: Color, from: Offset, to: Offset, strokeWidth: Float) {

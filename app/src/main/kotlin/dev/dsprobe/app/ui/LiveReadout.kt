@@ -1,5 +1,6 @@
 package dev.dsprobe.app.ui
 
+import android.os.SystemClock
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -19,7 +20,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -44,6 +48,7 @@ import dev.dsprobe.app.debug.BarOrientation
 import dev.dsprobe.app.debug.ButtonState
 import dev.dsprobe.app.debug.CardChallengeSnapshot
 import dev.dsprobe.app.debug.EndpointCard
+import dev.dsprobe.app.debug.MotionPoseTracker
 import dev.dsprobe.app.debug.PILL_FONT_SP_TABLE
 import dev.dsprobe.app.debug.Readout
 import dev.dsprobe.app.debug.ReadoutKind
@@ -55,7 +60,6 @@ import dev.dsprobe.app.debug.dominantMotionSummary
 import dev.dsprobe.app.debug.gyroAxisCues
 import dev.dsprobe.app.debug.pillPlace
 import dev.dsprobe.app.debug.pillRows
-import dev.dsprobe.app.debug.poseFromReadout
 import dev.dsprobe.app.debug.readoutKindOf
 import dev.dsprobe.app.debug.triggerText
 import dev.dsprobe.app.live.Frame
@@ -576,6 +580,17 @@ private const val BORDER_STROKE_DP = 1.5f
 private const val COMPASS_TARGET_COUNT = 8
 private const val COMPACT_STAGE_HEIGHT_DP = 136
 
+private fun stepReadoutPose(
+    tracker: MotionPoseTracker,
+    r: Readout.Bars,
+    isAccel: Boolean,
+    motion: Motion,
+) = if (isAccel) {
+    tracker.step(null, motion, SystemClock.uptimeMillis())
+} else {
+    tracker.step(motion, r.gravity, SystemClock.uptimeMillis())
+}
+
 @Composable
 private fun MotionReadout(
     r: Readout.Bars,
@@ -586,30 +601,38 @@ private fun MotionReadout(
     val angles = r.angles
     val unit = if (r.isRawCounts) MotionUnit.RAW_COUNTS else MotionUnit.SI
     val motion = Motion(r.x, r.y, r.z, unit)
-    val pose = poseFromReadout(r, isAccel)
-    val stageMode = if (isAccel) MotionStageMode.ACCEL else MotionStageMode.GYRO
-    val status = if (isAccel) {
-        dominantMotionSummary(null, motion)
-    } else {
-        dominantMotionSummary(motion, r.gravity)
+    val tracker = remember(isAccel) { MotionPoseTracker() }
+    var resetTick by remember(isAccel) { mutableIntStateOf(0) }
+    val pose = remember(r, resetTick) { stepReadoutPose(tracker, r, isAccel, motion) }
+    val resetAll = {
+        tracker.reset()
+        resetTick += 1
+        onResetGyro()
     }
+    val status = dominantMotionSummary(
+        gyro = if (isAccel) null else motion,
+        accel = if (isAccel) motion else r.gravity,
+    )
     Motion3dStage(
         pose = pose,
-        mode = stageMode,
+        mode = if (isAccel) MotionStageMode.ACCEL else MotionStageMode.GYRO,
         statusText = status,
         stageHeightDp = COMPACT_STAGE_HEIGHT_DP,
-        onReset = onResetGyro,
+        onReset = resetAll,
     )
     if (isAccel) {
         BubbleLevel(motion)
     } else if (angles != null) {
-        GyroDials(r, angles, onResetGyro)
+        GyroDials(r, angles, resetAll)
     }
     val cues = if (isAccel) accelAxisCues(motion, r.scale) else gyroAxisCues(motion, r.scale)
-    val axisColors = if (isAccel) ChartColors.Accel else ChartColors.Gyro
-    AxisDirectionList(cues, colors = axisColors)
-    if (compact) return
-    if (r.isRawCounts) {
+    AxisDirectionList(cues, colors = if (isAccel) ChartColors.Accel else ChartColors.Gyro)
+    if (!compact) MotionExtraNotes(isAccel, r.isRawCounts)
+}
+
+@Composable
+private fun MotionExtraNotes(isAccel: Boolean, isRawCounts: Boolean) {
+    if (isRawCounts) {
         Text(
             stringResource(R.string.label_motion_raw),
             color = MaterialTheme.colorScheme.onSurfaceVariant,

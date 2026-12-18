@@ -56,20 +56,62 @@ class MotionOrientationTest {
     @Test fun rawTrackerIntegratesAllThreeGyroAxesAndResetsCleanly() {
         val tracker = MotionPoseTracker()
         val spin = raw(500f, -250f, 1000f)
-        val p0 = tracker.step(spin, raw(0f, 0f, 8192f), 0L)
+        val p0 = tracker.step(spin, raw(0f, 0f, 8_192f), 0L)
         assertTrue(p0.isRaw)
         assertEquals(0f, p0.pitchDeg, DELTA)
-        val p1 = tracker.step(spin, raw(4000f, 0f, 0f), 100L)
+        val p1 = tracker.step(spin, raw(4_096f, 0f, 0f), 100L)
         assertTrue("pitch ${p1.pitchDeg}", p1.pitchDeg > 0f)
         assertTrue("roll ${p1.rollDeg}", p1.rollDeg < 0f)
         assertTrue("yaw ${p1.yawDeg}", p1.yawDeg > 0f)
-        assertEquals(1f, checkNotNull(p1.accelVec).x, DELTA)
+        assertEquals(0.5f, checkNotNull(p1.accelVec).x, DELTA)
+        val pFull = tracker.step(spin, raw(8_192f, 0f, 0f), 150L)
+        assertEquals(1f, checkNotNull(pFull.accelVec).x, DELTA)
 
         tracker.reset()
         val pReset = tracker.step(spin, raw(0f, 0f, 0f), 200L)
         assertEquals(0f, pReset.pitchDeg, 0f)
         assertEquals(0f, pReset.rollDeg, 0f)
         assertEquals(0f, pReset.yawDeg, 0f)
+        assertEquals(0f, pReset.linearShift.x, 0f)
+    }
+
+    @Test fun linearShiftReactsToPushAndLiftAndDecaysAtRest() {
+        val tracker = MotionPoseTracker()
+        val steady = tracker.step(null, si(0f, 0f, G), 0L)
+        assertEquals(0f, steady.linearShift.x, DELTA)
+        assertEquals(0f, steady.linearShift.z, DELTA)
+
+        val pushedRight = tracker.step(null, si(6f, 0f, G), 30L)
+        assertTrue(
+            "expected +x shift > 0.1, got ${pushedRight.linearShift.x}",
+            pushedRight.linearShift.x > 0.1f,
+        )
+
+        val liftedUp = tracker.step(null, si(0f, 0f, G + 6f), 60L)
+        assertTrue(
+            "expected +z shift > 0.1, got ${liftedUp.linearShift.z}",
+            liftedUp.linearShift.z > 0.1f,
+        )
+
+        var decayed = liftedUp
+        for (i in 1..20) {
+            decayed = tracker.step(null, si(0f, 0f, G), 60L + i * 100L)
+        }
+        assertTrue(
+            "expected shift to decay back near 0, got ${decayed.linearShift}",
+            decayed.linearShift.z < 0.05f,
+        )
+    }
+
+    @Test fun rawLinearShiftDetectsSuddenPushOverBaseline() {
+        val tracker = MotionPoseTracker()
+        val rest = tracker.step(null, raw(0f, 0f, 8_192f), 0L)
+        assertEquals(0f, rest.linearShift.x, DELTA)
+        val shoved = tracker.step(null, raw(4_500f, 0f, 8_192f), 20L)
+        assertTrue(
+            "expected +x raw shift > 0.1, got ${shoved.linearShift.x}",
+            shoved.linearShift.x > 0.1f,
+        )
     }
 
     @Test fun directionalCuesIdentifyEveryAxisDirection() {

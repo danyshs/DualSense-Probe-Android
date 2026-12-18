@@ -20,11 +20,20 @@ private const val ACCEL_TILT_DEADZONE_SI = 0.6f
 private const val ACCEL_TILT_DEADZONE_RAW = 350f
 private const val ACCEL_FLOOR_SI = 12f
 private const val ACCEL_FLOOR_RAW = 8_192f
+private const val ACCEL_RAW_ONE_G = 8_192f
 private const val GYRO_FLOOR_SI = 4f
 private const val GYRO_FLOOR_RAW = 4_000f
 private const val ACCEL_VECTOR_CLAMP_G = 1.8f
 private const val GYRO_VECTOR_CLAMP = 1.5f
 private const val UPSIDE_DOWN_Z_THRESHOLD = -0.3f
+private const val GRAVITY_TAU_MS = 280f
+private const val LINEAR_FULL_SI = 5.5f
+private const val LINEAR_FULL_RAW = 4_200f
+private const val LINEAR_DEADZONE_SI = 0.35f
+private const val LINEAR_DEADZONE_RAW = 260f
+private const val SHIFT_MAX_RADIUS = 0.55f
+private const val SHIFT_ATTACK_ALPHA = 0.45f
+private const val SHIFT_DECAY_ALPHA = 0.20f
 
 data class Vec3(val x: Float, val y: Float, val z: Float)
 
@@ -42,7 +51,7 @@ data class AxisDirectionCue(
     val sign: AxisSign,
 )
 
-/** Live 3D controller pose plus directional gyro rates and acceleration vector. */
+/** Live 3D controller pose, directional gyro rates, acceleration vector, and 3D linear shift. */
 data class MotionPose(
     val pitchDeg: Float,
     val rollDeg: Float,
@@ -50,6 +59,7 @@ data class MotionPose(
     val accelVec: Vec3?,
     val gyroRates: Vec3?,
     val isRaw: Boolean,
+    val linearShift: Vec3 = Vec3(0f, 0f, 0f),
 )
 
 /**
@@ -95,11 +105,15 @@ fun topFaceZ(pose: MotionPose): Float = rotate3d(
 /** Continuous 3D pose tracker for both SI Android sensors and Direct USB raw counts. */
 class MotionPoseTracker {
     private val gyroIntegrator = GyroIntegrator()
+    private var gravityEst: Vec3? = null
+    private var shift = Vec3(0f, 0f, 0f)
+    private var lastAccelMs: Long? = null
 
     fun step(gyro: Motion?, accel: Motion?, nowMs: Long): MotionPose {
         val angles = gyro?.let { gyroIntegrator.step(it, nowMs) } ?: gyroIntegrator.angles
         val unit = accel?.unit ?: gyro?.unit ?: MotionUnit.SI
         val isRaw = unit == MotionUnit.RAW_COUNTS
+        val currentShift = updateLinearShift(accel, nowMs)
         return if (isRaw) {
             MotionPose(
                 pitchDeg = angles.x,
@@ -108,6 +122,7 @@ class MotionPoseTracker {
                 accelVec = rawAccelVec(accel),
                 gyroRates = normalizedGyro(gyro),
                 isRaw = true,
+                linearShift = currentShift,
             )
         } else {
             val (pitch, roll) = siPitchRoll(accel)
@@ -118,11 +133,47 @@ class MotionPoseTracker {
                 accelVec = siAccelVec(accel),
                 gyroRates = normalizedGyro(gyro),
                 isRaw = false,
+                linearShift = currentShift,
             )
         }
     }
 
-    fun reset() = gyroIntegrator.reset()
+    fun reset() {
+        gyroIntegrator.reset()
+        gravityEst = null
+        shift = Vec3(0f, 0f, 0f)
+        lastAccelMs = null
+    }
+
+    private fun updateLinearShift(accel: Motion?, nowMs: Long): Vec3 {
+        if (accel == null) {
+            shift = blendVec(shift, Vec3(0f, 0f, 0f), SHIFT_DECAY_ALPHA)
+            return shift
+        }
+        val dtMs = lastAccelMs?.let { (nowMs - it).coerceIn(0L, AppLimits.GYRO_STEP_MS_MAX) } ?: 0L
+        lastAccelMs = nowMs
+        val current = Vec3(accel.x, accel.y, accel.z)
+        val prevGravity = gravityEst ?: current
+        val deadzone = if (accel.unit == MotionUnit.RAW_COUNTS) {
+            LINEAR_DEADZONE_RAW
+        } else {
+            LINEAR_DEADZONE_SI
+        }
+        val fullScale = if (accel.unit == MotionUnit.RAW_COUNTS) LINEAR_FULL_RAW else LINEAR_FULL_SI
+        val delta = Vec3(
+            stripDeadzone(current.x - prevGravity.x, deadzone),
+            stripDeadzone(current.y - prevGravity.y, deadzone),
+            stripDeadzone(current.z - prevGravity.z, deadzone),
+        )
+        val rawTarget = Vec3(delta.x / fullScale, delta.y / fullScale, delta.z / fullScale)
+        val clampedTarget = clampVec(rawTarget, SHIFT_MAX_RADIUS)
+        val targetMag = hypot(hypot(clampedTarget.x, clampedTarget.y), clampedTarget.z)
+        val blend = if (targetMag > 0f) SHIFT_ATTACK_ALPHA else SHIFT_DECAY_ALPHA
+        shift = blendVec(shift, clampedTarget, blend)
+        val lpAlpha = (dtMs / (GRAVITY_TAU_MS + dtMs)).coerceIn(0f, 1f)
+        gravityEst = blendVec(prevGravity, current, lpAlpha)
+        return shift
+    }
 }
 
 /** Builds a [MotionPose] from a Guided card's [Readout.Bars] snapshot. */
@@ -152,6 +203,15 @@ fun poseFromReadout(r: Readout.Bars, isAccel: Boolean): MotionPose {
     }
 }
 
+private fun stripDeadzone(value: Float, deadzone: Float): Float =
+    if (abs(value) <= deadzone) 0f else value
+
+private fun blendVec(a: Vec3, b: Vec3, alpha: Float): Vec3 = Vec3(
+    a.x + (b.x - a.x) * alpha,
+    a.y + (b.y - a.y) * alpha,
+    a.z + (b.z - a.z) * alpha,
+)
+
 private fun siPitchRoll(accel: Motion?): Pair<Float, Float> {
     if (accel == null || accel.unit != MotionUnit.SI) return 0f to 0f
     if (hypot(hypot(accel.x, accel.y), accel.z) < GRAVITY_MIN_SI) return 0f to 0f
@@ -168,9 +228,10 @@ private fun siAccelVec(accel: Motion?): Vec3? {
 
 private fun rawAccelVec(accel: Motion?): Vec3? {
     if (accel == null) return null
-    val mag = hypot(hypot(accel.x, accel.y), accel.z)
-    if (mag < 1f) return Vec3(0f, 0f, 0f)
-    return Vec3(accel.x / mag, accel.y / mag, accel.z / mag)
+    return clampVec(
+        Vec3(accel.x / ACCEL_RAW_ONE_G, accel.y / ACCEL_RAW_ONE_G, accel.z / ACCEL_RAW_ONE_G),
+        ACCEL_VECTOR_CLAMP_G,
+    )
 }
 
 private fun normalizedGyro(gyro: Motion?): Vec3? {
