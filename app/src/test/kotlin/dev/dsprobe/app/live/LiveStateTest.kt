@@ -1,5 +1,6 @@
 package dev.dsprobe.app.live
 
+import dev.dsprobe.app.AppLimits
 import dev.dsprobe.pad.Button
 import dev.dsprobe.pad.Dpad
 import org.junit.Assert.assertEquals
@@ -82,5 +83,58 @@ class LiveStateTest {
         } catch (_: IllegalStateException) {
             // wanted
         }
+    }
+
+    @Test fun gyroSamplesBetweenFramesAreCapturedWithExactDtAndDrainedOnce() {
+        var nowNs = 1_000_000_000L
+        val l = LiveState { nowNs }.also { it.setWriter(Thread.currentThread()) }
+        val g1 = Motion(0.1f, 0f, 0f, MotionUnit.SI)
+        val g2 = Motion(0.2f, 0f, 0f, MotionUnit.SI)
+        val g3 = Motion(0.3f, 0f, 0f, MotionUnit.SI)
+        l.publish(PadState.EMPTY.copy(gyro = g1))
+        nowNs += 4_000_000L
+        l.publish(PadState.EMPTY.copy(gyro = g2))
+        nowNs += 4_000_000L
+        l.publish(PadState.EMPTY.copy(gyro = g3))
+
+        val first = l.takeFrame().gyroSamples
+        assertEquals(3, first.size)
+        assertEquals(g1, first[0].motion)
+        assertEquals(0L, first[0].dtNs)
+        assertEquals(g2, first[1].motion)
+        assertEquals(4_000_000L, first[1].dtNs)
+        assertEquals(g3, first[2].motion)
+        assertEquals(4_000_000L, first[2].dtNs)
+        assertTrue(l.takeFrame().gyroSamples.isEmpty())
+    }
+
+    @Test fun republishingSameGyroReferenceDoesNotDuplicateSamples() {
+        var nowNs = 1_000_000_000L
+        val l = LiveState { nowNs }.also { it.setWriter(Thread.currentThread()) }
+        val g = Motion(0.5f, 0f, 0f, MotionUnit.SI)
+        l.publish(PadState.EMPTY.copy(gyro = g))
+        nowNs += 4_000_000L
+        l.publish(PadState.EMPTY.copy(gyro = g, accel = Motion(0f, 0f, 9.8f, MotionUnit.SI)))
+
+        val samples = l.takeFrame().gyroSamples
+        assertEquals(1, samples.size)
+        assertEquals(g, samples[0].motion)
+    }
+
+    @Test fun gyroQueueIsBoundedAndClearedOnReset() {
+        var nowNs = 0L
+        val l = LiveState { nowNs }.also { it.setWriter(Thread.currentThread()) }
+        for (i in 0 until AppLimits.GYRO_SAMPLES_PER_FRAME_MAX + 10) {
+            nowNs += 4_000_000L
+            l.publish(PadState.EMPTY.copy(gyro = Motion(i.toFloat(), 0f, 0f, MotionUnit.SI)))
+        }
+        val drained = l.takeFrame().gyroSamples
+        assertEquals(AppLimits.GYRO_SAMPLES_PER_FRAME_MAX, drained.size)
+        assertEquals(10f, drained.first().motion.x, 0f)
+
+        nowNs += 4_000_000L
+        l.publish(PadState.EMPTY.copy(gyro = Motion(99f, 0f, 0f, MotionUnit.SI)))
+        l.reset()
+        assertTrue(l.takeFrame().gyroSamples.isEmpty())
     }
 }

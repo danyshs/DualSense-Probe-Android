@@ -128,7 +128,11 @@ fun MotionTraces(ui: LiveUi, modifier: Modifier = Modifier) {
     val gyro = ui.frame.state.gyro
     val accel = ui.frame.state.accel
     val pose = remember(ui.feel.nowMs, resetTick) {
-        if (resetTick >= 0) tracker.step(gyro, accel, ui.feel.nowMs) else error("unreachable")
+        if (resetTick >= 0) {
+            tracker.step(gyro, accel, ui.feel.nowMs, ui.frame.gyroSamples)
+        } else {
+            error("unreachable")
+        }
     }
     val summary = dominantMotionSummary(gyro, accel, isYUp = pose.isYUp)
     val gyroCues = gyroAxisCues(

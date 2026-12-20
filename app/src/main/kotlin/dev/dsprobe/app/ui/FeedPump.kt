@@ -66,7 +66,9 @@ class FeedPump {
                 for (cue in padSfx.step(frame)) sfx.play(cue.effect, cue.rate, cue.volume)
                 val card = hub.tour.current
                 val report = hub.trace.latestReport
-                val next = card?.let { tracker.read(it, frame.state, report, frameMs) }
+                val next = card?.let {
+                    tracker.read(it, frame.state, report, frameMs, frame.gyroSamples)
+                }
                 if (readout.value != next) readout.value = next
                 if (card != null) {
                     val step = challenges.step(card, frame.state, report)

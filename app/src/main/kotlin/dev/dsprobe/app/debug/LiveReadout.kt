@@ -2,6 +2,7 @@ package dev.dsprobe.app.debug
 
 import dev.dsprobe.app.AppLimits
 import dev.dsprobe.app.live.Battery
+import dev.dsprobe.app.live.GyroSample
 import dev.dsprobe.app.live.Motion
 import dev.dsprobe.app.live.MotionUnit
 import dev.dsprobe.app.live.PadState
@@ -64,6 +65,8 @@ sealed interface Readout {
         val isStill: Boolean = false,
         /** The accelerometer reading, for the picture's pitch and roll. */
         val gravity: Motion? = null,
+        /** Distinct gyroscope samples captured since the previous display frame. */
+        val gyroSamples: List<GyroSample> = emptyList(),
     ) : Readout
 
     /** One finger slot; null when no finger is in it. */
@@ -148,13 +151,20 @@ class ReadoutTracker {
     fun resetGyro() = gyro.reset()
 
     /** [nowMs] is the frame time; only the gyroscope needles use it. */
-    fun read(card: EndpointCard, state: PadState, report: ByteArray?, nowMs: Long = 0L): Readout? {
+    fun read(
+        card: EndpointCard,
+        state: PadState,
+        report: ByteArray?,
+        nowMs: Long = 0L,
+        gyroSamples: List<GyroSample> = emptyList(),
+    ): Readout? {
         if (card.id != openId) forget(card.id)
+        val motion = motionOf(card.id, state)
         return when (readoutKindOf(card)) {
             ReadoutKind.STICK -> stick(card.id, state)
             ReadoutKind.TRIGGER -> trigger(card.id, state)
             ReadoutKind.BUTTONS -> buttons(card, state)
-            ReadoutKind.MOTION -> motionOf(card.id, state)?.let { bars(it, state, nowMs) }
+            ReadoutKind.MOTION -> motion?.let { bars(it, state, nowMs, gyroSamples) }
             ReadoutKind.FINGER -> Readout.Finger(state.touches.getOrNull(slotOf(card)))
             ReadoutKind.TEXT -> lines(card, state)
             ReadoutKind.BYTES -> bytes(card, report)
@@ -201,7 +211,12 @@ class ReadoutTracker {
         return if (lines.isEmpty()) null else Readout.Lines(lines)
     }
 
-    private fun bars(m: Motion, s: PadState, nowMs: Long): Readout.Bars {
+    private fun bars(
+        m: Motion,
+        s: PadState,
+        nowMs: Long,
+        gyroSamples: List<GyroSample> = emptyList(),
+    ): Readout.Bars {
         val isRaw = m.unit == MotionUnit.RAW_COUNTS
         val floor = if (isRaw) {
             AppLimits.MOTION_RAW_SCALE_FLOOR_COUNTS
@@ -211,7 +226,17 @@ class ReadoutTracker {
         peak = max(peak, max(abs(m.x), max(abs(m.y), abs(m.z))))
         // the yaw needle comes from the gyro on both motion cards; the gyro card's m is that gyro
         val angles = s.gyro?.let { gyro.step(it, nowMs) }
-        return Readout.Bars(m.x, m.y, m.z, max(peak, floor), isRaw, angles, isStill(m), s.accel)
+        return Readout.Bars(
+            m.x,
+            m.y,
+            m.z,
+            max(peak, floor),
+            isRaw,
+            angles,
+            isStill(m),
+            s.accel,
+            gyroSamples,
+        )
     }
 
     private fun bytes(card: EndpointCard, report: ByteArray?): Readout.Bytes? {

@@ -1,5 +1,6 @@
 package dev.dsprobe.app.debug
 
+import dev.dsprobe.app.live.GyroSample
 import dev.dsprobe.app.live.Motion
 import dev.dsprobe.app.live.MotionUnit
 import org.junit.Assert.assertEquals
@@ -62,7 +63,7 @@ class MotionOrientationTest {
 
     @Test fun rawTrackerIntegratesAllThreeGyroAxesAndResetsCleanly() {
         val tracker = MotionPoseTracker()
-        val spin = raw(500f, -250f, 1000f)
+        val spin = raw(500f, 250f, 1000f)
         val p0 = tracker.step(spin, null, 0L)
         assertTrue(p0.isRaw)
         assertEquals(0f, p0.pitchDeg, DELTA)
@@ -329,5 +330,102 @@ class MotionOrientationTest {
         assertEquals("Spin CCW", yUpGyro[1].posLabel)
         assertEquals("Roll right", yUpGyro[2].negLabel)
         assertEquals("Roll left", yUpGyro[2].posLabel)
+    }
+
+    @Test fun holonomyPitchRollUnpitchMatchesTrue90DegYaw() {
+        val tracker = MotionPoseTracker()
+        val dtNs = 4_000_000L
+        val halfPi = (Math.PI / 2.0).toFloat()
+        val samplesPerSeg = 125
+        val rateRadPerS = halfPi / 0.5f
+        val segments = listOf(
+            si(-rateRadPerS, 0f, 0f),
+            si(0f, -rateRadPerS, 0f),
+            si(rateRadPerS, 0f, 0f),
+        )
+        var pose = tracker.step(null, si(0f, 0f, G), 0L)
+        var timeMs = 0L
+        var batch = ArrayList<GyroSample>()
+        for (omega in segments) {
+            repeat(samplesPerSeg) {
+                batch.add(GyroSample(omega, dtNs))
+                if (batch.size == 4) {
+                    timeMs += 16L
+                    pose = tracker.step(omega, null, timeMs, batch)
+                    batch = ArrayList()
+                }
+            }
+        }
+        if (batch.isNotEmpty()) {
+            timeMs += batch.size * 4L
+            pose = tracker.step(batch.last().motion, null, timeMs, batch)
+        }
+        assertEquals(90f, pose.yawDeg, 2f)
+    }
+
+    @Test fun tiltedLeftRightTurnAndReturnStaysSyncedToZeroYaw() {
+        val tracker = MotionPoseTracker()
+        val dtNs = 4_000_000L
+        val pitch60 = (Math.PI / 3.0).toFloat()
+        val yaw45 = (Math.PI / 4.0).toFloat()
+        val cosP = cos(pitch60)
+        val sinP = sin(pitch60)
+        val tiltedGrav = si(0f, -G * sinP, G * cosP)
+        val pitchRate = pitch60 / 0.5f
+        val yawRate = yaw45 / 0.5f
+        val bodyYawLeft = si(0f, -yawRate * sinP, yawRate * cosP)
+        val bodyYawRight = si(0f, yawRate * sinP, -yawRate * cosP)
+        var pose = tracker.step(null, si(0f, 0f, G), 0L)
+        var timeMs = 0L
+        fun runSeg(omega: Motion, accel: Motion) {
+            var batch = ArrayList<GyroSample>()
+            repeat(125) {
+                batch.add(GyroSample(omega, dtNs))
+                if (batch.size == 4) {
+                    timeMs += 16L
+                    pose = tracker.step(omega, accel, timeMs, batch)
+                    batch = ArrayList()
+                }
+            }
+            if (batch.isNotEmpty()) {
+                timeMs += batch.size * 4L
+                pose = tracker.step(omega, accel, timeMs, batch)
+            }
+        }
+        runSeg(si(-pitchRate, 0f, 0f), tiltedGrav)
+        runSeg(bodyYawLeft, tiltedGrav)
+        runSeg(bodyYawRight, tiltedGrav)
+        runSeg(si(pitchRate, 0f, 0f), si(0f, 0f, G))
+        assertTrue("expected yaw near 0, got ${pose.yawDeg}", abs(pose.yawDeg) < 2f)
+    }
+
+    @Test fun gyroBiasCalibratesOutRestingDrift() {
+        val tracker = MotionPoseTracker()
+        val dtNs = 4_000_000L
+        val biasedRest = si(0.015f, -0.02f, -0.035f)
+        val flatAccel = si(0f, 0f, G)
+        var pose = tracker.step(biasedRest, flatAccel, 0L)
+        var timeMs = 0L
+        repeat(250) {
+            timeMs += 16L
+            val batch = List(4) { GyroSample(biasedRest, dtNs) }
+            pose = tracker.step(biasedRest, flatAccel, timeMs, batch)
+        }
+        assertTrue("expected yaw drift < 2 deg, got ${pose.yawDeg}", abs(pose.yawDeg) < 2f)
+    }
+
+    @Test fun batchedGyroSamplesIntegrateFullWaveWithoutAliasing() {
+        val tracker = MotionPoseTracker()
+        val dtNs = 4_000_000L
+        val flatAccel = si(0f, 0f, G)
+        tracker.step(null, flatAccel, 0L)
+        val wave = listOf(
+            GyroSample(si(0f, 0f, 1.5f), dtNs),
+            GyroSample(si(0f, 0f, 1.5f), dtNs),
+            GyroSample(si(0f, 0f, -1.5f), dtNs),
+            GyroSample(si(0f, 0f, -1.5f), dtNs),
+        )
+        val pose = tracker.step(wave.last().motion, flatAccel, 16L, wave)
+        assertTrue("expected net yaw < 0.5 deg, got ${pose.yawDeg}", abs(pose.yawDeg) < 0.5f)
     }
 }

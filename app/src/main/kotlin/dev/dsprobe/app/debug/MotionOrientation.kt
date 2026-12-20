@@ -1,9 +1,11 @@
 package dev.dsprobe.app.debug
 
 import dev.dsprobe.app.AppLimits
+import dev.dsprobe.app.live.GyroSample
 import dev.dsprobe.app.live.Motion
 import dev.dsprobe.app.live.MotionUnit
 import kotlin.math.abs
+import kotlin.math.acos
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
@@ -13,6 +15,8 @@ import kotlin.math.sqrt
 
 private const val DEG_TO_RAD = 0.017453292f
 private const val RAD_TO_DEG = 57.29578f
+private const val MS_PER_SECOND = 1_000f
+private const val NANOS_PER_SECOND = 1_000_000_000f
 private const val CAMERA_ELEV_DEG = 58f
 private const val CAMERA_DISTANCE = 3.8f
 private const val DEPTH_MIN = 1.2f
@@ -20,7 +24,22 @@ private const val GRAVITY_MIN_SI = 0.5f
 private const val GRAVITY_MIN_RAW = 1_200f
 private const val Y_UP_DETECT_RATIO = 0.72f
 private const val Z_UP_MAX_RATIO = 0.68f
-private const val ORIENT_TAU_MS = 75f
+private const val RAW_GYRO_DEG_PER_S_PER_COUNT = 2_000f / 32_768f
+private const val RAW_GYRO_RAD_PER_S_PER_COUNT = RAW_GYRO_DEG_PER_S_PER_COUNT * DEG_TO_RAD
+private const val GYRO_RATE_RAD_PER_S_MAX = AppLimits.GYRO_RATE_DEG_PER_S_MAX * DEG_TO_RAD
+private const val GYRO_STILL_SI = 0.08f
+private const val GYRO_STILL_RAW = 50f
+private const val GYRO_DEADZONE_SI = 0.02f
+private const val GYRO_DEADZONE_RAW = 12f
+private const val GYRO_BIAS_TAU_SEC = 1.2f
+private const val GYRO_BIAS_MAX_SI = 0.30f
+private const val GYRO_BIAS_MAX_RAW = 200f
+private const val CALM_ACCEL_EXCESS_MAX = 0.08f
+private const val HIGH_ACCEL_EXCESS_MIN = 0.15f
+private const val HIGH_ACCEL_EXCESS_MAX = 0.40f
+private const val GRAVITY_CORR_TAU_SEC = 0.10f
+private const val GRAVITY_CORR_MIN_SCALE = 0.15f
+private const val SLERP_ANGLE_EPSILON = 1e-5f
 private const val ACCEL_TILT_DEADZONE_SI = 0.6f
 private const val ACCEL_TILT_DEADZONE_RAW = 350f
 private const val ACCEL_FLOOR_SI = 12f
@@ -102,6 +121,8 @@ private fun quatNormalize(q: Quat): Quat {
     return Quat(q.w / len, q.x / len, q.y / len, q.z / len)
 }
 
+private fun quatConjugate(q: Quat): Quat = Quat(q.w, -q.x, -q.y, -q.z)
+
 private fun quatMultiply(a: Quat, b: Quat): Quat = Quat(
     w = a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,
     x = a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
@@ -115,6 +136,16 @@ private fun quatFromAxisAngle(axis: Vec3, rad: Float): Quat {
     return quatNormalize(Quat(cos(halfAngle), axis.x * s, axis.y * s, axis.z * s))
 }
 
+private fun quatFromRotationVector(omegaRadPerS: Vec3, dtSec: Float): Quat {
+    val mag = length3(omegaRadPerS)
+    val angle = mag * dtSec
+    if (angle < QUAT_EPSILON) return Quat.IDENTITY
+    return quatFromAxisAngle(
+        Vec3(omegaRadPerS.x / mag, omegaRadPerS.y / mag, omegaRadPerS.z / mag),
+        angle,
+    )
+}
+
 private fun quatFromShortestArc(fromUnit: Vec3, toUnit: Vec3): Quat {
     val dot = dot3(fromUnit, toUnit)
     if (dot > 1f - QUAT_EPSILON) return Quat.IDENTITY
@@ -123,26 +154,29 @@ private fun quatFromShortestArc(fromUnit: Vec3, toUnit: Vec3): Quat {
     return quatNormalize(Quat(1f + dot, c.x, c.y, c.z))
 }
 
+private fun quatSlerpFromIdentity(q: Quat, t: Float): Quat {
+    val flip = if (q.w < 0f) -1f else 1f
+    val w = (q.w * flip).coerceIn(-1f, 1f)
+    val angle = QUAT_DOUBLE * acos(w)
+    if (angle < SLERP_ANGLE_EPSILON) return Quat.IDENTITY
+    val s = sin(angle * HALF)
+    if (s < QUAT_EPSILON) return Quat.IDENTITY
+    val axis = Vec3((q.x * flip) / s, (q.y * flip) / s, (q.z * flip) / s)
+    return quatFromAxisAngle(axis, angle * t)
+}
+
 private fun quatRotate(q: Quat, v: Vec3): Vec3 {
     val qv = Vec3(q.x, q.y, q.z)
     val t = cross3(qv, v)
     val tx = t.x * QUAT_DOUBLE
     val ty = t.y * QUAT_DOUBLE
     val tz = t.z * QUAT_DOUBLE
-    val tScaled = Vec3(tx, ty, tz)
-    val qxt = cross3(qv, tScaled)
+    val qxt = cross3(qv, Vec3(tx, ty, tz))
     return Vec3(
         v.x + q.w * tx + qxt.x,
         v.y + q.w * ty + qxt.y,
         v.z + q.w * tz + qxt.z,
     )
-}
-
-private fun quatFromEuler(pitchDeg: Float, rollDeg: Float, yawDeg: Float): Quat {
-    val qRoll = quatFromAxisAngle(Vec3(0f, -1f, 0f), rollDeg * DEG_TO_RAD)
-    val qPitch = quatFromAxisAngle(Vec3(1f, 0f, 0f), pitchDeg * DEG_TO_RAD)
-    val qYaw = quatFromAxisAngle(Vec3(0f, 0f, 1f), yawDeg * DEG_TO_RAD)
-    return quatMultiply(qYaw, quatMultiply(qPitch, qRoll))
 }
 
 /**
@@ -197,42 +231,81 @@ private fun alignMotion(m: Motion, yUp: Boolean): Motion {
     return Motion(v.x, v.y, v.z, m.unit)
 }
 
-/** Continuous 3D pose tracker for both SI Android sensors and Direct USB raw counts. */
+private fun isAccelCalm(accel: Motion?): Boolean {
+    if (accel == null) return true
+    val oneG = if (accel.unit == MotionUnit.RAW_COUNTS) {
+        ACCEL_RAW_ONE_G
+    } else {
+        AppLimits.ACCEL_REST_M_PER_S2
+    }
+    val mag = length3(Vec3(accel.x, accel.y, accel.z))
+    return abs(mag - oneG) / oneG < CALM_ACCEL_EXCESS_MAX
+}
+
+private fun eulerFromQuat(q: Quat): Triple<Float, Float, Float> {
+    val gBody = quatRotate(quatConjugate(q), Vec3(0f, 0f, 1f))
+    val pitchDeg = atan2(gBody.y, gBody.z) * RAD_TO_DEG
+    val rollDeg = atan2(gBody.x, hypot(gBody.y, gBody.z)) * RAD_TO_DEG
+    val fwd = quatRotate(q, Vec3(0f, 1f, 0f))
+    val right = quatRotate(q, Vec3(1f, 0f, 0f))
+    val yawDeg = if (hypot(right.x, right.y) >= hypot(fwd.x, fwd.y)) {
+        atan2(right.y, right.x) * RAD_TO_DEG
+    } else {
+        atan2(-fwd.x, fwd.y) * RAD_TO_DEG
+    }
+    return Triple(pitchDeg, rollDeg, yawDeg)
+}
+
+/** Continuous 6-DOF complementary quaternion pose tracker for SI and Direct USB raw sensors. */
 class MotionPoseTracker {
-    private val gyroIntegrator = GyroIntegrator()
+    private var orientation = Quat.IDENTITY
+    private var hasOrientation = false
     private var isYUp: Boolean? = null
-    private var smoothGravity: Vec3? = null
+    private var gyroBias = Vec3(0f, 0f, 0f)
     private var gravityBaseline: Vec3? = null
     private var shift = Vec3(0f, 0f, 0f)
     private var lastStepMs: Long? = null
 
-    fun step(gyro: Motion?, accel: Motion?, nowMs: Long): MotionPose {
+    fun step(
+        gyro: Motion?,
+        accel: Motion?,
+        nowMs: Long,
+        gyroSamples: List<GyroSample> = emptyList(),
+    ): MotionPose {
         val dtMs = lastStepMs?.let { (nowMs - it).coerceIn(0L, AppLimits.GYRO_STEP_MS_MAX) } ?: 0L
         lastStepMs = nowMs
         val yUp = resolveYUp(accel)
-        val alignedGyro = gyro?.let { alignMotion(it, yUp) }
-        val angles = alignedGyro?.let { gyroIntegrator.step(it, nowMs) } ?: gyroIntegrator.angles
-        updateSmoothGravity(accel, yUp, dtMs)
-        val (rotation, pitchDeg, rollDeg) = computeOrientation(angles)
+        val accelCalm = isAccelCalm(accel)
+        if (gyroSamples.isNotEmpty()) {
+            for (sample in gyroSamples) {
+                integrateGyroSample(sample.motion, yUp, sample.dtNs / NANOS_PER_SECOND, accelCalm)
+            }
+        } else if (gyro != null) {
+            integrateGyroSample(gyro, yUp, dtMs / MS_PER_SECOND, accelCalm)
+        }
+        applyGravityCorrection(accel, yUp, dtMs / MS_PER_SECOND)
+        val (pitchDeg, rollDeg, yawDeg) = eulerFromQuat(orientation)
         val currentShift = updateLinearShift(accel, yUp, dtMs)
+        val alignedGyro = gyro?.let { alignMotion(it, yUp) }
         val unit = accel?.unit ?: gyro?.unit ?: MotionUnit.SI
         return MotionPose(
             pitchDeg = pitchDeg,
             rollDeg = rollDeg,
-            yawDeg = angles.z,
+            yawDeg = yawDeg,
             accelVec = stageAccelVec(accel, yUp),
             gyroRates = normalizedGyro(alignedGyro),
             isRaw = unit == MotionUnit.RAW_COUNTS,
             linearShift = currentShift,
-            rotation = rotation,
+            rotation = orientation,
             isYUp = yUp,
         )
     }
 
     fun reset() {
-        gyroIntegrator.reset()
+        orientation = Quat.IDENTITY
+        hasOrientation = false
         isYUp = null
-        smoothGravity = null
+        gyroBias = Vec3(0f, 0f, 0f)
         gravityBaseline = null
         shift = Vec3(0f, 0f, 0f)
         lastStepMs = null
@@ -249,33 +322,66 @@ class MotionPoseTracker {
         return detected
     }
 
-    private fun updateSmoothGravity(accel: Motion?, yUp: Boolean, dtMs: Long) {
-        if (accel == null) return
-        val aligned = alignToStage(Vec3(accel.x, accel.y, accel.z), yUp)
-        val minMag = if (accel.unit == MotionUnit.RAW_COUNTS) GRAVITY_MIN_RAW else GRAVITY_MIN_SI
-        if (length3(aligned) < minMag) return
-        val unitG = normalize3(aligned)
-        val prev = smoothGravity
-        if (prev == null || dtMs == 0L) {
-            smoothGravity = unitG
-            return
+    private fun integrateGyroSample(
+        rawGyro: Motion,
+        yUp: Boolean,
+        dtSec: Float,
+        accelCalm: Boolean,
+    ) {
+        val aligned = alignToStage(Vec3(rawGyro.x, rawGyro.y, rawGyro.z), yUp)
+        val isRaw = rawGyro.unit == MotionUnit.RAW_COUNTS
+        val stillLimit = if (isRaw) GYRO_STILL_RAW else GYRO_STILL_SI
+        val maxBias = if (isRaw) GYRO_BIAS_MAX_RAW else GYRO_BIAS_MAX_SI
+        val deadzone = if (isRaw) GYRO_DEADZONE_RAW else GYRO_DEADZONE_SI
+        val sub = Vec3(aligned.x - gyroBias.x, aligned.y - gyroBias.y, aligned.z - gyroBias.z)
+        if (dtSec > 0f && accelCalm && length3(sub) < stillLimit) {
+            val biasAlpha = (dtSec / (GYRO_BIAS_TAU_SEC + dtSec)).coerceIn(0f, 1f)
+            val blended = blendVec(gyroBias, aligned, biasAlpha)
+            gyroBias = Vec3(
+                blended.x.coerceIn(-maxBias, maxBias),
+                blended.y.coerceIn(-maxBias, maxBias),
+                blended.z.coerceIn(-maxBias, maxBias),
+            )
         }
-        val alpha = (dtMs / (ORIENT_TAU_MS + dtMs)).coerceIn(0f, 1f)
-        val blended = blendVec(prev, unitG, alpha)
-        smoothGravity = if (length3(blended) < QUAT_EPSILON) unitG else normalize3(blended)
+        if (dtSec <= 0f) return
+        val scale = if (isRaw) RAW_GYRO_RAD_PER_S_PER_COUNT else 1f
+        val lim = GYRO_RATE_RAD_PER_S_MAX
+        val omega = Vec3(
+            (stripContinuousDeadzone(aligned.x - gyroBias.x, deadzone) * scale).coerceIn(-lim, lim),
+            (stripContinuousDeadzone(aligned.y - gyroBias.y, deadzone) * scale).coerceIn(-lim, lim),
+            (stripContinuousDeadzone(aligned.z - gyroBias.z, deadzone) * scale).coerceIn(-lim, lim),
+        )
+        if (length3(omega) == 0f) return
+        orientation = quatNormalize(quatMultiply(orientation, quatFromRotationVector(omega, dtSec)))
+        hasOrientation = true
     }
 
-    private fun computeOrientation(angles: Angles): Triple<Quat, Float, Float> {
-        val g = smoothGravity
-        if (g == null) {
-            val q = quatFromEuler(angles.x, angles.y, angles.z)
-            return Triple(q, angles.x, angles.y)
+    private fun applyGravityCorrection(accel: Motion?, yUp: Boolean, dtSec: Float) {
+        if (accel == null) return
+        val isRaw = accel.unit == MotionUnit.RAW_COUNTS
+        val aligned = alignToStage(Vec3(accel.x, accel.y, accel.z), yUp)
+        val mag = length3(aligned)
+        val minMag = if (isRaw) GRAVITY_MIN_RAW else GRAVITY_MIN_SI
+        if (mag < minMag) return
+        val unitG = normalize3(aligned)
+        if (!hasOrientation) {
+            orientation = quatFromShortestArc(unitG, Vec3(0f, 0f, 1f))
+            hasOrientation = true
+            return
         }
-        val qTilt = quatFromShortestArc(g, Vec3(0f, 0f, 1f))
-        val qYaw = quatFromAxisAngle(Vec3(0f, 0f, 1f), angles.z * DEG_TO_RAD)
-        val pitchDeg = atan2(g.y, g.z) * RAD_TO_DEG
-        val rollDeg = atan2(g.x, hypot(g.y, g.z)) * RAD_TO_DEG
-        return Triple(quatMultiply(qYaw, qTilt), pitchDeg, rollDeg)
+        if (dtSec <= 0f) return
+        val oneG = if (isRaw) ACCEL_RAW_ONE_G else AppLimits.ACCEL_REST_M_PER_S2
+        val excessRatio = abs(mag - oneG) / oneG
+        val excessFrac = (
+            (excessRatio - HIGH_ACCEL_EXCESS_MIN) /
+                (HIGH_ACCEL_EXCESS_MAX - HIGH_ACCEL_EXCESS_MIN)
+            ).coerceIn(0f, 1f)
+        val trust = 1f - excessFrac * (1f - GRAVITY_CORR_MIN_SCALE)
+        val gWorld = quatRotate(orientation, unitG)
+        val qErr = quatFromShortestArc(gWorld, Vec3(0f, 0f, 1f))
+        val baseAlpha = (dtSec / (GRAVITY_CORR_TAU_SEC + dtSec)).coerceIn(0f, 1f)
+        val alpha = (baseAlpha * trust).coerceIn(0f, 1f)
+        orientation = quatNormalize(quatMultiply(quatSlerpFromIdentity(qErr, alpha), orientation))
     }
 
     private fun updateLinearShift(accel: Motion?, yUp: Boolean, dtMs: Long): Vec3 {

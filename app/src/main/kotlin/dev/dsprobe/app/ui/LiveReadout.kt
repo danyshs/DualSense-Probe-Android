@@ -588,7 +588,7 @@ private fun stepReadoutPose(
 ) = if (isAccel) {
     tracker.step(null, motion, SystemClock.uptimeMillis())
 } else {
-    tracker.step(motion, r.gravity, SystemClock.uptimeMillis())
+    tracker.step(motion, r.gravity, SystemClock.uptimeMillis(), r.gyroSamples)
 }
 
 @Composable

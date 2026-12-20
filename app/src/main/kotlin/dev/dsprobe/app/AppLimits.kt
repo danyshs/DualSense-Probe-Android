@@ -108,6 +108,7 @@ object AppLimits {
     const val CLICK_RIPPLE_MS = 400L
     const val CLICK_RIPPLES_MAX = 4
     const val MOTION_TRACE_SAMPLES_MAX = 120
+    const val GYRO_SAMPLES_PER_FRAME_MAX = 64
 
     // a guess: a still pad's noise should not fill the bars; tune on the phone
     const val MOTION_RAW_SCALE_FLOOR_COUNTS = 256f
