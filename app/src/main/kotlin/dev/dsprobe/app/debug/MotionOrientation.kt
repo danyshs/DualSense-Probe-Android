@@ -9,13 +9,18 @@ import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.sin
+import kotlin.math.sqrt
 
 private const val DEG_TO_RAD = 0.017453292f
 private const val RAD_TO_DEG = 57.29578f
-private const val CAMERA_ELEV_DEG = 32f
+private const val CAMERA_ELEV_DEG = 58f
 private const val CAMERA_DISTANCE = 3.8f
 private const val DEPTH_MIN = 1.2f
 private const val GRAVITY_MIN_SI = 0.5f
+private const val GRAVITY_MIN_RAW = 1_200f
+private const val Y_UP_DETECT_RATIO = 0.72f
+private const val Z_UP_MAX_RATIO = 0.68f
+private const val ORIENT_TAU_MS = 75f
 private const val ACCEL_TILT_DEADZONE_SI = 0.6f
 private const val ACCEL_TILT_DEADZONE_RAW = 350f
 private const val ACCEL_FLOOR_SI = 12f
@@ -26,18 +31,29 @@ private const val GYRO_FLOOR_RAW = 4_000f
 private const val ACCEL_VECTOR_CLAMP_G = 1.8f
 private const val GYRO_VECTOR_CLAMP = 1.5f
 private const val UPSIDE_DOWN_Z_THRESHOLD = -0.3f
-private const val GRAVITY_TAU_MS = 280f
-private const val LINEAR_FULL_SI = 5.5f
-private const val LINEAR_FULL_RAW = 4_200f
-private const val LINEAR_DEADZONE_SI = 0.35f
-private const val LINEAR_DEADZONE_RAW = 260f
-private const val SHIFT_MAX_RADIUS = 0.55f
-private const val SHIFT_ATTACK_ALPHA = 0.45f
-private const val SHIFT_DECAY_ALPHA = 0.20f
+private const val GRAVITY_TAU_MS = 140f
+private const val LINEAR_FULL_SI = 12f
+private const val LINEAR_FULL_RAW = 10_000f
+private const val LINEAR_DEADZONE_SI = 1.2f
+private const val LINEAR_DEADZONE_RAW = 1_000f
+private const val EXCESS_G_DEADZONE_RATIO = 0.05f
+private const val EXCESS_G_FULL_RATIO = 0.14f
+private const val SHIFT_MAX_RADIUS = 0.26f
+private const val SHIFT_ATTACK_ALPHA = 0.30f
+private const val SHIFT_DECAY_ALPHA = 0.18f
+private const val QUAT_EPSILON = 1e-6f
+private const val HALF = 0.5f
+private const val QUAT_DOUBLE = 2f
 
 data class Vec3(val x: Float, val y: Float, val z: Float)
 
 data class Point2(val x: Float, val y: Float)
+
+data class Quat(val w: Float, val x: Float, val y: Float, val z: Float) {
+    companion object {
+        val IDENTITY = Quat(1f, 0f, 0f, 0f)
+    }
+}
 
 enum class AxisSign { NEG, ZERO, POS }
 
@@ -60,7 +76,74 @@ data class MotionPose(
     val gyroRates: Vec3?,
     val isRaw: Boolean,
     val linearShift: Vec3 = Vec3(0f, 0f, 0f),
+    val rotation: Quat = Quat.IDENTITY,
+    val isYUp: Boolean = false,
 )
+
+private fun length3(v: Vec3): Float = sqrt(v.x * v.x + v.y * v.y + v.z * v.z)
+
+private fun normalize3(v: Vec3): Vec3 {
+    val len = length3(v)
+    if (len < QUAT_EPSILON) return Vec3(0f, 0f, 0f)
+    return Vec3(v.x / len, v.y / len, v.z / len)
+}
+
+private fun dot3(a: Vec3, b: Vec3): Float = a.x * b.x + a.y * b.y + a.z * b.z
+
+private fun cross3(a: Vec3, b: Vec3): Vec3 = Vec3(
+    a.y * b.z - a.z * b.y,
+    a.z * b.x - a.x * b.z,
+    a.x * b.y - a.y * b.x,
+)
+
+private fun quatNormalize(q: Quat): Quat {
+    val len = sqrt(q.w * q.w + q.x * q.x + q.y * q.y + q.z * q.z)
+    if (len < QUAT_EPSILON) return Quat.IDENTITY
+    return Quat(q.w / len, q.x / len, q.y / len, q.z / len)
+}
+
+private fun quatMultiply(a: Quat, b: Quat): Quat = Quat(
+    w = a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,
+    x = a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+    y = a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+    z = a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
+)
+
+private fun quatFromAxisAngle(axis: Vec3, rad: Float): Quat {
+    val halfAngle = rad * HALF
+    val s = sin(halfAngle)
+    return quatNormalize(Quat(cos(halfAngle), axis.x * s, axis.y * s, axis.z * s))
+}
+
+private fun quatFromShortestArc(fromUnit: Vec3, toUnit: Vec3): Quat {
+    val dot = dot3(fromUnit, toUnit)
+    if (dot > 1f - QUAT_EPSILON) return Quat.IDENTITY
+    if (dot < -1f + QUAT_EPSILON) return Quat(0f, 1f, 0f, 0f)
+    val c = cross3(fromUnit, toUnit)
+    return quatNormalize(Quat(1f + dot, c.x, c.y, c.z))
+}
+
+private fun quatRotate(q: Quat, v: Vec3): Vec3 {
+    val qv = Vec3(q.x, q.y, q.z)
+    val t = cross3(qv, v)
+    val tx = t.x * QUAT_DOUBLE
+    val ty = t.y * QUAT_DOUBLE
+    val tz = t.z * QUAT_DOUBLE
+    val tScaled = Vec3(tx, ty, tz)
+    val qxt = cross3(qv, tScaled)
+    return Vec3(
+        v.x + q.w * tx + qxt.x,
+        v.y + q.w * ty + qxt.y,
+        v.z + q.w * tz + qxt.z,
+    )
+}
+
+private fun quatFromEuler(pitchDeg: Float, rollDeg: Float, yawDeg: Float): Quat {
+    val qRoll = quatFromAxisAngle(Vec3(0f, -1f, 0f), rollDeg * DEG_TO_RAD)
+    val qPitch = quatFromAxisAngle(Vec3(1f, 0f, 0f), pitchDeg * DEG_TO_RAD)
+    val qYaw = quatFromAxisAngle(Vec3(0f, 0f, 1f), yawDeg * DEG_TO_RAD)
+    return quatMultiply(qYaw, quatMultiply(qPitch, qRoll))
+}
 
 /**
  * Rotates a point in controller-local coordinates (`+X` right, `+Y` front lightbar, `+Z` up):
@@ -80,6 +163,9 @@ fun rotate3d(v: Vec3, pitchDeg: Float, rollDeg: Float, yawDeg: Float): Vec3 {
     return Vec3(xy, yy, zp)
 }
 
+/** Rotates a controller-local point by [pose]'s unit quaternion. */
+fun rotatePose(pose: MotionPose, local: Vec3): Vec3 = quatRotate(pose.rotation, local)
+
 /** Projects a 3D point onto a 2D canvas using a fixed elevated camera looking at the origin. */
 fun projectPoint(v: Vec3, centerX: Float, centerY: Float, scale: Float): Point2 {
     val elevRad = CAMERA_ELEV_DEG * DEG_TO_RAD
@@ -95,116 +181,139 @@ fun projectPoint(v: Vec3, centerX: Float, centerY: Float, scale: Float): Point2 
 }
 
 /** Z component of the rotated `+Z` touchpad normal (`< 0` means the pad is upside down). */
-fun topFaceZ(pose: MotionPose): Float = rotate3d(
-    Vec3(0f, 0f, 1f),
-    pose.pitchDeg,
-    pose.rollDeg,
-    pose.yawDeg,
-).z
+fun topFaceZ(pose: MotionPose): Float = rotatePose(pose, Vec3(0f, 0f, 1f)).z
+
+/** Dot product of the rotated `+Z` touchpad normal with the vector pointing toward the camera. */
+fun topFaceTowardCamera(pose: MotionPose): Float {
+    val elevRad = CAMERA_ELEV_DEG * DEG_TO_RAD
+    val normal = rotatePose(pose, Vec3(0f, 0f, 1f))
+    return -normal.y * cos(elevRad) + normal.z * sin(elevRad)
+}
+
+private fun alignToStage(v: Vec3, yUp: Boolean): Vec3 = if (yUp) Vec3(v.x, -v.z, v.y) else v
+
+private fun alignMotion(m: Motion, yUp: Boolean): Motion {
+    val v = alignToStage(Vec3(m.x, m.y, m.z), yUp)
+    return Motion(v.x, v.y, v.z, m.unit)
+}
 
 /** Continuous 3D pose tracker for both SI Android sensors and Direct USB raw counts. */
 class MotionPoseTracker {
     private val gyroIntegrator = GyroIntegrator()
-    private var gravityEst: Vec3? = null
+    private var isYUp: Boolean? = null
+    private var smoothGravity: Vec3? = null
+    private var gravityBaseline: Vec3? = null
     private var shift = Vec3(0f, 0f, 0f)
-    private var lastAccelMs: Long? = null
+    private var lastStepMs: Long? = null
 
     fun step(gyro: Motion?, accel: Motion?, nowMs: Long): MotionPose {
-        val angles = gyro?.let { gyroIntegrator.step(it, nowMs) } ?: gyroIntegrator.angles
+        val dtMs = lastStepMs?.let { (nowMs - it).coerceIn(0L, AppLimits.GYRO_STEP_MS_MAX) } ?: 0L
+        lastStepMs = nowMs
+        val yUp = resolveYUp(accel)
+        val alignedGyro = gyro?.let { alignMotion(it, yUp) }
+        val angles = alignedGyro?.let { gyroIntegrator.step(it, nowMs) } ?: gyroIntegrator.angles
+        updateSmoothGravity(accel, yUp, dtMs)
+        val (rotation, pitchDeg, rollDeg) = computeOrientation(angles)
+        val currentShift = updateLinearShift(accel, yUp, dtMs)
         val unit = accel?.unit ?: gyro?.unit ?: MotionUnit.SI
-        val isRaw = unit == MotionUnit.RAW_COUNTS
-        val currentShift = updateLinearShift(accel, nowMs)
-        return if (isRaw) {
-            MotionPose(
-                pitchDeg = angles.x,
-                rollDeg = angles.y,
-                yawDeg = angles.z,
-                accelVec = rawAccelVec(accel),
-                gyroRates = normalizedGyro(gyro),
-                isRaw = true,
-                linearShift = currentShift,
-            )
-        } else {
-            val (pitch, roll) = siPitchRoll(accel)
-            MotionPose(
-                pitchDeg = pitch,
-                rollDeg = roll,
-                yawDeg = angles.z,
-                accelVec = siAccelVec(accel),
-                gyroRates = normalizedGyro(gyro),
-                isRaw = false,
-                linearShift = currentShift,
-            )
-        }
+        return MotionPose(
+            pitchDeg = pitchDeg,
+            rollDeg = rollDeg,
+            yawDeg = angles.z,
+            accelVec = stageAccelVec(accel, yUp),
+            gyroRates = normalizedGyro(alignedGyro),
+            isRaw = unit == MotionUnit.RAW_COUNTS,
+            linearShift = currentShift,
+            rotation = rotation,
+            isYUp = yUp,
+        )
     }
 
     fun reset() {
         gyroIntegrator.reset()
-        gravityEst = null
+        isYUp = null
+        smoothGravity = null
+        gravityBaseline = null
         shift = Vec3(0f, 0f, 0f)
-        lastAccelMs = null
+        lastStepMs = null
     }
 
-    private fun updateLinearShift(accel: Motion?, nowMs: Long): Vec3 {
+    private fun resolveYUp(accel: Motion?): Boolean {
+        isYUp?.let { return it }
+        if (accel == null) return false
+        val mag = length3(Vec3(accel.x, accel.y, accel.z))
+        val minMag = if (accel.unit == MotionUnit.RAW_COUNTS) GRAVITY_MIN_RAW else GRAVITY_MIN_SI
+        if (mag < minMag) return false
+        val detected = accel.y > Y_UP_DETECT_RATIO * mag && abs(accel.z) < Z_UP_MAX_RATIO * mag
+        isYUp = detected
+        return detected
+    }
+
+    private fun updateSmoothGravity(accel: Motion?, yUp: Boolean, dtMs: Long) {
+        if (accel == null) return
+        val aligned = alignToStage(Vec3(accel.x, accel.y, accel.z), yUp)
+        val minMag = if (accel.unit == MotionUnit.RAW_COUNTS) GRAVITY_MIN_RAW else GRAVITY_MIN_SI
+        if (length3(aligned) < minMag) return
+        val unitG = normalize3(aligned)
+        val prev = smoothGravity
+        if (prev == null || dtMs == 0L) {
+            smoothGravity = unitG
+            return
+        }
+        val alpha = (dtMs / (ORIENT_TAU_MS + dtMs)).coerceIn(0f, 1f)
+        val blended = blendVec(prev, unitG, alpha)
+        smoothGravity = if (length3(blended) < QUAT_EPSILON) unitG else normalize3(blended)
+    }
+
+    private fun computeOrientation(angles: Angles): Triple<Quat, Float, Float> {
+        val g = smoothGravity
+        if (g == null) {
+            val q = quatFromEuler(angles.x, angles.y, angles.z)
+            return Triple(q, angles.x, angles.y)
+        }
+        val qTilt = quatFromShortestArc(g, Vec3(0f, 0f, 1f))
+        val qYaw = quatFromAxisAngle(Vec3(0f, 0f, 1f), angles.z * DEG_TO_RAD)
+        val pitchDeg = atan2(g.y, g.z) * RAD_TO_DEG
+        val rollDeg = atan2(g.x, hypot(g.y, g.z)) * RAD_TO_DEG
+        return Triple(quatMultiply(qYaw, qTilt), pitchDeg, rollDeg)
+    }
+
+    private fun updateLinearShift(accel: Motion?, yUp: Boolean, dtMs: Long): Vec3 {
         if (accel == null) {
             shift = blendVec(shift, Vec3(0f, 0f, 0f), SHIFT_DECAY_ALPHA)
             return shift
         }
-        val dtMs = lastAccelMs?.let { (nowMs - it).coerceIn(0L, AppLimits.GYRO_STEP_MS_MAX) } ?: 0L
-        lastAccelMs = nowMs
-        val current = Vec3(accel.x, accel.y, accel.z)
-        val prevGravity = gravityEst ?: current
-        val deadzone = if (accel.unit == MotionUnit.RAW_COUNTS) {
-            LINEAR_DEADZONE_RAW
-        } else {
-            LINEAR_DEADZONE_SI
-        }
-        val fullScale = if (accel.unit == MotionUnit.RAW_COUNTS) LINEAR_FULL_RAW else LINEAR_FULL_SI
+        val isRaw = accel.unit == MotionUnit.RAW_COUNTS
+        val current = alignToStage(Vec3(accel.x, accel.y, accel.z), yUp)
+        val prevBaseline = gravityBaseline ?: current
+        val oneG = if (isRaw) ACCEL_RAW_ONE_G else AppLimits.ACCEL_REST_M_PER_S2
+        val excessRatio = abs(length3(current) - oneG) / oneG
+        val gate = (
+            (excessRatio - EXCESS_G_DEADZONE_RATIO) /
+                (EXCESS_G_FULL_RATIO - EXCESS_G_DEADZONE_RATIO)
+            ).coerceIn(0f, 1f)
+        val deadzone = if (isRaw) LINEAR_DEADZONE_RAW else LINEAR_DEADZONE_SI
+        val fullScale = if (isRaw) LINEAR_FULL_RAW else LINEAR_FULL_SI
         val delta = Vec3(
-            stripDeadzone(current.x - prevGravity.x, deadzone),
-            stripDeadzone(current.y - prevGravity.y, deadzone),
-            stripDeadzone(current.z - prevGravity.z, deadzone),
+            stripContinuousDeadzone(current.x - prevBaseline.x, deadzone) * gate,
+            stripContinuousDeadzone(current.y - prevBaseline.y, deadzone) * gate,
+            stripContinuousDeadzone(current.z - prevBaseline.z, deadzone) * gate,
         )
         val rawTarget = Vec3(delta.x / fullScale, delta.y / fullScale, delta.z / fullScale)
         val clampedTarget = clampVec(rawTarget, SHIFT_MAX_RADIUS)
-        val targetMag = hypot(hypot(clampedTarget.x, clampedTarget.y), clampedTarget.z)
-        val blend = if (targetMag > 0f) SHIFT_ATTACK_ALPHA else SHIFT_DECAY_ALPHA
+        val blend = if (length3(clampedTarget) > 0f) SHIFT_ATTACK_ALPHA else SHIFT_DECAY_ALPHA
         shift = blendVec(shift, clampedTarget, blend)
         val lpAlpha = (dtMs / (GRAVITY_TAU_MS + dtMs)).coerceIn(0f, 1f)
-        gravityEst = blendVec(prevGravity, current, lpAlpha)
+        gravityBaseline = blendVec(prevBaseline, current, lpAlpha)
         return shift
     }
 }
 
-/** Builds a [MotionPose] from a Guided card's [Readout.Bars] snapshot. */
-fun poseFromReadout(r: Readout.Bars, isAccel: Boolean): MotionPose {
-    val angles = r.angles ?: Angles.ZERO
-    val unit = if (r.isRawCounts) MotionUnit.RAW_COUNTS else MotionUnit.SI
-    val currentMotion = Motion(r.x, r.y, r.z, unit)
-    return if (r.isRawCounts) {
-        MotionPose(
-            pitchDeg = angles.x,
-            rollDeg = angles.y,
-            yawDeg = angles.z,
-            accelVec = if (isAccel) rawAccelVec(currentMotion) else null,
-            gyroRates = if (!isAccel) normalizedGyro(currentMotion) else null,
-            isRaw = true,
-        )
-    } else {
-        val (pitch, roll) = siPitchRoll(r.gravity)
-        MotionPose(
-            pitchDeg = pitch,
-            rollDeg = roll,
-            yawDeg = angles.z,
-            accelVec = siAccelVec(r.gravity),
-            gyroRates = if (!isAccel) normalizedGyro(currentMotion) else null,
-            isRaw = false,
-        )
-    }
+private fun stripContinuousDeadzone(value: Float, deadzone: Float): Float = when {
+    abs(value) <= deadzone -> 0f
+    value > 0f -> value - deadzone
+    else -> value + deadzone
 }
-
-private fun stripDeadzone(value: Float, deadzone: Float): Float =
-    if (abs(value) <= deadzone) 0f else value
 
 private fun blendVec(a: Vec3, b: Vec3, alpha: Float): Vec3 = Vec3(
     a.x + (b.x - a.x) * alpha,
@@ -212,24 +321,16 @@ private fun blendVec(a: Vec3, b: Vec3, alpha: Float): Vec3 = Vec3(
     a.z + (b.z - a.z) * alpha,
 )
 
-private fun siPitchRoll(accel: Motion?): Pair<Float, Float> {
-    if (accel == null || accel.unit != MotionUnit.SI) return 0f to 0f
-    if (hypot(hypot(accel.x, accel.y), accel.z) < GRAVITY_MIN_SI) return 0f to 0f
-    val pitch = atan2(accel.y, hypot(accel.x, accel.z)) * RAD_TO_DEG
-    val roll = atan2(accel.x, accel.z) * RAD_TO_DEG
-    return pitch to roll
-}
-
-private fun siAccelVec(accel: Motion?): Vec3? {
-    if (accel == null || accel.unit != MotionUnit.SI) return null
-    val g = AppLimits.ACCEL_REST_M_PER_S2
-    return clampVec(Vec3(accel.x / g, accel.y / g, accel.z / g), ACCEL_VECTOR_CLAMP_G)
-}
-
-private fun rawAccelVec(accel: Motion?): Vec3? {
+private fun stageAccelVec(accel: Motion?, yUp: Boolean): Vec3? {
     if (accel == null) return null
+    val aligned = alignToStage(Vec3(accel.x, accel.y, accel.z), yUp)
+    val oneG = if (accel.unit == MotionUnit.RAW_COUNTS) {
+        ACCEL_RAW_ONE_G
+    } else {
+        AppLimits.ACCEL_REST_M_PER_S2
+    }
     return clampVec(
-        Vec3(accel.x / ACCEL_RAW_ONE_G, accel.y / ACCEL_RAW_ONE_G, accel.z / ACCEL_RAW_ONE_G),
+        Vec3(aligned.x / oneG, aligned.y / oneG, aligned.z / oneG),
         ACCEL_VECTOR_CLAMP_G,
     )
 }
@@ -245,7 +346,7 @@ private fun normalizedGyro(gyro: Motion?): Vec3? {
 }
 
 private fun clampVec(v: Vec3, maxMag: Float): Vec3 {
-    val mag = hypot(hypot(v.x, v.y), v.z)
+    val mag = length3(v)
     if (mag <= maxMag || mag == 0f) return v
     val s = maxMag / mag
     return Vec3(v.x * s, v.y * s, v.z * s)
@@ -276,38 +377,66 @@ private val GYRO_SI_SPECS = listOf(
     AxisSpec("Z", "Spin CW", "Spin CCW"),
 )
 
+private val GYRO_SI_YUP_SPECS = listOf(
+    AxisSpec("X", "Nose up", "Nose down"),
+    AxisSpec("Y", "Spin CW", "Spin CCW"),
+    AxisSpec("Z", "Roll right", "Roll left"),
+)
+
 private val ACCEL_SI_SPECS = listOf(
     AxisSpec("X", "Tilt right", "Tilt left"),
     AxisSpec("Y", "Nose down", "Nose up"),
     AxisSpec("Z", "Upside down", "Face up"),
 )
 
+private val ACCEL_SI_YUP_SPECS = listOf(
+    AxisSpec("X", "Tilt right", "Tilt left"),
+    AxisSpec("Y", "Upside down", "Face up"),
+    AxisSpec("Z", "Nose up", "Nose down"),
+)
+
 /** Per-axis directional cues for gyroscope rates, with proven motion words in SI mode. */
-fun gyroAxisCues(gyro: Motion?, scale: Float = 0f): List<AxisDirectionCue> {
+fun gyroAxisCues(
+    gyro: Motion?,
+    scale: Float = 0f,
+    isYUp: Boolean = false,
+): List<AxisDirectionCue> {
     val values = listOf(gyro?.x ?: 0f, gyro?.y ?: 0f, gyro?.z ?: 0f)
     val isRaw = gyro?.unit == MotionUnit.RAW_COUNTS
     val floor = if (isRaw) GYRO_FLOOR_RAW else GYRO_FLOOR_SI
     val activeScale = max(scale, floor)
     val deadzone = if (isRaw) AppLimits.GYRO_STILL_RAW_COUNTS else AppLimits.GYRO_STILL_RAD_PER_S
-    val specs = if (isRaw) GYRO_RAW_SPECS else GYRO_SI_SPECS
+    val specs = when {
+        isRaw -> GYRO_RAW_SPECS
+        isYUp -> GYRO_SI_YUP_SPECS
+        else -> GYRO_SI_SPECS
+    }
     return specs.zip(values) { spec, v -> cue(spec, v, activeScale, deadzone) }
 }
 
 /** Per-axis directional cues for accelerometer force/tilt, with proven meanings in SI mode. */
-fun accelAxisCues(accel: Motion?, scale: Float = 0f): List<AxisDirectionCue> {
+fun accelAxisCues(
+    accel: Motion?,
+    scale: Float = 0f,
+    isYUp: Boolean = false,
+): List<AxisDirectionCue> {
     val values = listOf(accel?.x ?: 0f, accel?.y ?: 0f, accel?.z ?: 0f)
     val isRaw = accel?.unit == MotionUnit.RAW_COUNTS
     val floor = if (isRaw) ACCEL_FLOOR_RAW else ACCEL_FLOOR_SI
     val activeScale = max(scale, floor)
     val deadzone = if (isRaw) ACCEL_TILT_DEADZONE_RAW else ACCEL_TILT_DEADZONE_SI
-    val specs = if (isRaw) GYRO_RAW_SPECS else ACCEL_SI_SPECS
+    val specs = when {
+        isRaw -> GYRO_RAW_SPECS
+        isYUp -> ACCEL_SI_YUP_SPECS
+        else -> ACCEL_SI_SPECS
+    }
     return specs.zip(values) { spec, v -> cue(spec, v, activeScale, deadzone) }
 }
 
 /** Single-line human summary of the strongest current rotation or tilt direction. */
-fun dominantMotionSummary(gyro: Motion?, accel: Motion?): String? {
+fun dominantMotionSummary(gyro: Motion?, accel: Motion?, isYUp: Boolean = false): String? {
     if (gyro == null && accel == null) return null
-    val activeGyro = gyroAxisCues(gyro).filter { it.sign != AxisSign.ZERO }
+    val activeGyro = gyroAxisCues(gyro, isYUp = isYUp).filter { it.sign != AxisSign.ZERO }
         .maxByOrNull { abs(it.value) }
     if (activeGyro != null) {
         val dir = if (activeGyro.sign == AxisSign.POS) activeGyro.posLabel else activeGyro.negLabel
@@ -320,14 +449,18 @@ fun dominantMotionSummary(gyro: Motion?, accel: Motion?): String? {
     }
     if (accel == null) return null
     if (accel.unit == MotionUnit.RAW_COUNTS) return "Raw still · counts steady"
-    return siTiltSummary(accel)
+    return siTiltSummary(accel, isYUp)
 }
 
-private fun siTiltSummary(accel: Motion): String {
-    val total = hypot(hypot(accel.x, accel.y), accel.z)
-    if (total > 0f && accel.z / total < UPSIDE_DOWN_Z_THRESHOLD) return "Upside down (-Z)"
-    val tiltCue = accelAxisCues(accel)
-        .filter { it.axis != "Z" && it.sign != AxisSign.ZERO }
+private fun siTiltSummary(accel: Motion, isYUp: Boolean): String {
+    val total = length3(Vec3(accel.x, accel.y, accel.z))
+    val upAxis = if (isYUp) "Y" else "Z"
+    val upComponent = if (isYUp) accel.y else accel.z
+    if (total > 0f && upComponent / total < UPSIDE_DOWN_Z_THRESHOLD) {
+        return "Upside down (-$upAxis)"
+    }
+    val tiltCue = accelAxisCues(accel, isYUp = isYUp)
+        .filter { it.axis != upAxis && it.sign != AxisSign.ZERO }
         .maxByOrNull { abs(it.value) }
         ?: return "Flat · Face up"
     val dir = if (tiltCue.sign == AxisSign.POS) tiltCue.posLabel else tiltCue.negLabel

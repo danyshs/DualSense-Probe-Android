@@ -46,8 +46,8 @@ import dev.dsprobe.app.debug.MotionPose
 import dev.dsprobe.app.debug.Point2
 import dev.dsprobe.app.debug.Vec3
 import dev.dsprobe.app.debug.projectPoint
-import dev.dsprobe.app.debug.rotate3d
-import dev.dsprobe.app.debug.topFaceZ
+import dev.dsprobe.app.debug.rotatePose
+import dev.dsprobe.app.debug.topFaceTowardCamera
 import dev.dsprobe.app.ui.theme.AxisColors
 import dev.dsprobe.app.ui.theme.ChartColors
 import dev.dsprobe.app.ui.theme.CodeChipStyle
@@ -65,13 +65,13 @@ private val AXIS_PILL_SHAPE = RoundedCornerShape(6.dp)
 private val BAR_SHAPE = RoundedCornerShape(5.dp)
 
 private const val DEFAULT_STAGE_HEIGHT_DP = 188
-private const val STAGE_SCALE_RATIO = 0.42f
+private const val STAGE_SCALE_RATIO = 0.38f
 private const val BODY_HALF_THICK = 0.10f
 private const val RING_STEPS = 32
-private const val RING_RADIUS = 0.96f
+private const val RING_RADIUS = 0.90f
 private const val RING_Z = -0.30f
-private const val TICK_IN = 0.90f
-private const val TICK_OUT = 1.03f
+private const val TICK_IN = 0.84f
+private const val TICK_OUT = 0.96f
 private const val FULL_CIRCLE_RAD = (2.0 * PI).toFloat()
 private const val ARROW_HEAD_LEN = 11f
 private const val ARROW_SPREAD_RAD = 0.48f
@@ -95,7 +95,7 @@ private const val RING_STROKE_PX = 1.5f
 private const val SHELL_STROKE_PX = 2.2f
 private const val SPIN_STROKE_PX = 3.2f
 private const val FORCE_STROKE_PX = 4.2f
-private const val STAGE_CENTER_Y_RATIO = 0.54f
+private const val STAGE_CENTER_Y_RATIO = 0.52f
 private const val AXIS_PILL_BG_ALPHA = 0.16f
 private const val PILLAR_ALPHA = 0.45f
 private const val FACE_TOP_ALPHA = 0.90f
@@ -334,7 +334,7 @@ private fun DrawScope.drawStageScene(pose: MotionPose, mode: MotionStageMode, p:
     )
     val shift = if (mode == MotionStageMode.GYRO) Vec3(0f, 0f, 0f) else pose.linearShift
     fun toScreen(local: Vec3): Point2 {
-        val r = rotate3d(local, pose.pitchDeg, pose.rollDeg, pose.yawDeg)
+        val r = rotatePose(pose, local)
         val shifted = Vec3(r.x + shift.x, r.y + shift.y, r.z + shift.z)
         return projectPoint(shifted, cam.cx, cam.cy, cam.scale)
     }
@@ -342,7 +342,7 @@ private fun DrawScope.drawStageScene(pose: MotionPose, mode: MotionStageMode, p:
     if (mode != MotionStageMode.GYRO) drawTranslationShadow(shift, cam, p)
     val topPts = PAD_PERIMETER.map { toScreen(Vec3(it.x, it.y, BODY_HALF_THICK)) }
     val botPts = PAD_PERIMETER.map { toScreen(Vec3(it.x, it.y, -BODY_HALF_THICK)) }
-    val faceUp = topFaceZ(pose) >= 0f
+    val faceUp = topFaceTowardCamera(pose) >= 0f
     drawControllerShell(topPts, botPts, faceUp, p)
     drawTopFeatures(::toScreen, faceUp, p)
     if (mode != MotionStageMode.ACCEL) {
@@ -350,7 +350,7 @@ private fun DrawScope.drawStageScene(pose: MotionPose, mode: MotionStageMode, p:
         pose.gyroRates?.let { drawSpinArcs(it, ::toScreen) }
     }
     if (mode != MotionStageMode.GYRO) {
-        pose.accelVec?.let { drawForceVector(it, shift, cam, p) }
+        pose.accelVec?.let { drawForceVector(it, shift, pose.isYUp, cam, p) }
     }
 }
 
@@ -513,7 +513,13 @@ private fun DrawScope.drawAxisSpinArc(
     drawArrowHead(color, Offset(prev.x, prev.y), Offset(end.x, end.y), SPIN_STROKE_PX)
 }
 
-private fun DrawScope.drawForceVector(vec: Vec3, shift: Vec3, cam: StageCamera, p: StagePalette) {
+private fun DrawScope.drawForceVector(
+    vec: Vec3,
+    shift: Vec3,
+    isYUp: Boolean,
+    cam: StageCamera,
+    p: StagePalette,
+) {
     fun screenAt(offset: Vec3): Offset {
         val pt = projectPoint(
             Vec3(shift.x + offset.x, shift.y + offset.y, shift.z + offset.z),
@@ -524,10 +530,12 @@ private fun DrawScope.drawForceVector(vec: Vec3, shift: Vec3, cam: StageCamera, 
         return Offset(pt.x, pt.y)
     }
     val origin = screenAt(Vec3(0f, 0f, 0f))
+    val yColor = if (isYUp) ChartColors.AccelZ else ChartColors.AccelY
+    val zColor = if (isYUp) ChartColors.AccelY else ChartColors.AccelZ
     val components = listOf(
         Vec3(vec.x * ACCEL_ARROW_SCALE, 0f, 0f) to ChartColors.AccelX,
-        Vec3(0f, vec.y * ACCEL_ARROW_SCALE, 0f) to ChartColors.AccelY,
-        Vec3(0f, 0f, vec.z * ACCEL_ARROW_SCALE) to ChartColors.AccelZ,
+        Vec3(0f, vec.y * ACCEL_ARROW_SCALE, 0f) to yColor,
+        Vec3(0f, 0f, vec.z * ACCEL_ARROW_SCALE) to zColor,
     )
     for ((comp, color) in components) {
         val mag = hypot(hypot(comp.x, comp.y), comp.z)

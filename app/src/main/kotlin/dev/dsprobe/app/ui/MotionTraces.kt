@@ -130,9 +130,17 @@ fun MotionTraces(ui: LiveUi, modifier: Modifier = Modifier) {
     val pose = remember(ui.feel.nowMs, resetTick) {
         if (resetTick >= 0) tracker.step(gyro, accel, ui.feel.nowMs) else error("unreachable")
     }
-    val summary = dominantMotionSummary(gyro, accel)
-    val gyroCues = gyroAxisCues(gyro, plotScale(ui.feel.gyroHistory, GYRO_SCALE_FLOOR))
-    val accelCues = accelAxisCues(accel, plotScale(ui.feel.accelHistory, ACCEL_SCALE_FLOOR))
+    val summary = dominantMotionSummary(gyro, accel, isYUp = pose.isYUp)
+    val gyroCues = gyroAxisCues(
+        gyro,
+        plotScale(ui.feel.gyroHistory, GYRO_SCALE_FLOOR),
+        isYUp = pose.isYUp,
+    )
+    val accelCues = accelAxisCues(
+        accel,
+        plotScale(ui.feel.accelHistory, ACCEL_SCALE_FLOOR),
+        isYUp = pose.isYUp,
+    )
     Column(modifier, verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Motion3dStage(
             pose = pose,

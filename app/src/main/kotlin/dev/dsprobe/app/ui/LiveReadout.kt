@@ -612,6 +612,7 @@ private fun MotionReadout(
     val status = dominantMotionSummary(
         gyro = if (isAccel) null else motion,
         accel = if (isAccel) motion else r.gravity,
+        isYUp = pose.isYUp,
     )
     Motion3dStage(
         pose = pose,
@@ -625,7 +626,11 @@ private fun MotionReadout(
     } else if (angles != null) {
         GyroDials(r, angles, resetAll)
     }
-    val cues = if (isAccel) accelAxisCues(motion, r.scale) else gyroAxisCues(motion, r.scale)
+    val cues = if (isAccel) {
+        accelAxisCues(motion, r.scale, isYUp = pose.isYUp)
+    } else {
+        gyroAxisCues(motion, r.scale, isYUp = pose.isYUp)
+    }
     AxisDirectionList(cues, colors = if (isAccel) ChartColors.Accel else ChartColors.Gyro)
     if (!compact) MotionExtraNotes(isAccel, r.isRawCounts)
 }
