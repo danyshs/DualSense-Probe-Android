@@ -69,38 +69,38 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Install ktlint and detekt
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
         if: steps.version.outputs.should_release == 'true'
-        run: |
-          mkdir -p "$RUNNER_TEMP/bin"
-          curl -fsSLo "$RUNNER_TEMP/bin/ktlint.jar" https://repo1.maven.org/maven2/com/pinterest/ktlint/ktlint-cli/1.8.0/ktlint-cli-1.8.0-all.jar
-          printf '#!/bin/sh\nexec java -jar "$RUNNER_TEMP/bin/ktlint.jar" "$@"\n' > "$RUNNER_TEMP/bin/ktlint"
-          chmod +x "$RUNNER_TEMP/bin/ktlint"
-          curl -fsSLo "$RUNNER_TEMP/detekt.zip" https://github.com/detekt/detekt/releases/download/v1.23.8/detekt-cli-1.23.8.zip
-          unzip -q "$RUNNER_TEMP/detekt.zip" -d "$RUNNER_TEMP"
-          ln -s "$RUNNER_TEMP/detekt-cli-1.23.8/bin/detekt-cli" "$RUNNER_TEMP/bin/detekt"
-          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
-      - name: Lint
-        if: steps.version.outputs.should_release == 'true'
-        run: ./lint.sh
+      - parallel:
+          - name: Lint
+            if: steps.version.outputs.should_release == 'true'
+            run: |
+              mkdir -p "$RUNNER_TEMP/bin"
+              curl -fsSLo "$RUNNER_TEMP/bin/ktlint.jar" https://repo1.maven.org/maven2/com/pinterest/ktlint/ktlint-cli/1.8.0/ktlint-cli-1.8.0-all.jar
+              printf '#!/bin/sh\nexec java -jar "$RUNNER_TEMP/bin/ktlint.jar" "$@"\n' > "$RUNNER_TEMP/bin/ktlint"
+              chmod +x "$RUNNER_TEMP/bin/ktlint"
+              curl -fsSLo "$RUNNER_TEMP/detekt.zip" https://github.com/detekt/detekt/releases/download/v1.23.8/detekt-cli-1.23.8.zip
+              unzip -q "$RUNNER_TEMP/detekt.zip" -d "$RUNNER_TEMP"
+              ln -s "$RUNNER_TEMP/detekt-cli-1.23.8/bin/detekt-cli" "$RUNNER_TEMP/bin/detekt"
+              PATH="$RUNNER_TEMP/bin:$PATH" ./lint.sh
 
-      - name: Unit tests and Android lint
-        if: steps.version.outputs.should_release == 'true'
-        run: ./gradlew --no-daemon :pad:test :app:testDebugUnitTest :app:lintDebug
+          - name: Unit tests and Android lint
+            if: steps.version.outputs.should_release == 'true'
+            run: ./gradlew --no-daemon :pad:test :app:testDebugUnitTest :app:lintDebug
 
-      - name: Install NDK and CMake
-        if: steps.version.outputs.should_release == 'true'
-        run: |
-          if [ ! -d "$ANDROID_HOME/ndk/28.2.13676358" ] || [ ! -d "$ANDROID_HOME/cmake/3.22.1" ]; then
-            sdkmanager=$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f 2>/dev/null | sort -V | tail -n 1 || true)
-            if [ -z "$sdkmanager" ]; then
-              sdkmanager=$(find "$ANDROID_HOME" -name sdkmanager -type f 2>/dev/null | sort -V | tail -n 1 || true)
-            fi
-            test -x "$sdkmanager"
-            (yes || true) | "$sdkmanager" --licenses >/dev/null || true
-            "$sdkmanager" "ndk;28.2.13676358" "cmake;3.22.1"
-          fi
+          - name: Install NDK and CMake
+            if: steps.version.outputs.should_release == 'true'
+            run: |
+              if [ ! -d "$ANDROID_HOME/ndk/28.2.13676358" ] || [ ! -d "$ANDROID_HOME/cmake/3.22.1" ]; then
+                sdkmanager=$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f 2>/dev/null | sort -V | tail -n 1 || true)
+                if [ -z "$sdkmanager" ]; then
+                  sdkmanager=$(find "$ANDROID_HOME" -name sdkmanager -type f 2>/dev/null | sort -V | tail -n 1 || true)
+                fi
+                test -x "$sdkmanager"
+                (yes || true) | "$sdkmanager" --licenses >/dev/null || true
+                "$sdkmanager" "ndk;28.2.13676358" "cmake;3.22.1"
+              fi
 
       - name: Assemble signed release APK
         if: steps.version.outputs.should_release == 'true'
